@@ -37,7 +37,7 @@ export async function POST(request) {
   // join by being added by the commissioner.
   const { count: existing } = await admin.from("leagues").select("id", { count: "exact", head: true });
   if ((existing || 0) > 0) {
-    return NextResponse.json({ error: "A league already exists. Ask the commissioner to add your email." }, { status: 403 });
+    return NextResponse.json({ error: "A league already exists. Ask the commissioner to add you." }, { status: 403 });
   }
 
   const { data: league, error: leagueErr } = await admin

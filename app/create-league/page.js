@@ -56,7 +56,7 @@ export default function CreateLeaguePage() {
       <Nav isCommissioner={false} />
       <div className="cc-body" style={{ maxWidth: 440, paddingTop: 40 }}>
         <h1 className="cc-title">You're not in the league yet</h1>
-        <p className="cc-sub">Ask the commissioner to add your email address ({"the one you signed in with"}), then reload this page.</p>
+        <p className="cc-sub">Ask the commissioner to add you to the league, then reload this page.</p>
         <button className="cc-savebtn" onClick={() => window.location.assign("/")}>Check again</button>
         <p className="cc-hiddennote" style={{ marginTop: 20 }}><button className="cc-namelink" onClick={signOut}>Sign out</button></p>
       </div>

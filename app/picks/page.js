@@ -17,6 +17,8 @@ export default function PicksPage() {
   const [picks, setPicks] = useState([]);
   const [members, setMembers] = useState([]);
   const [hasLeague, setHasLeague] = useState(true);
+  const [pickLimit, setPickLimit] = useState(5);
+  const [playoff, setPlayoff] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -36,6 +38,8 @@ export default function PicksPage() {
     setGames(data.games || []);
     setPicks(data.picks || []);
     setMembers(data.members || []);
+    setPickLimit(data.pickLimit ?? 5);
+    setPlayoff(data.playoff || null);
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
@@ -92,8 +96,16 @@ export default function PicksPage() {
       <Nav isCommissioner={isCommissioner} />
       <div className="cc-body">
         <div className="cc-weekrow">
-          <span className="cc-weeklabel">{week.label} &middot; {picksUsed}/5 picks used</span>
+          <span className="cc-weeklabel">
+            {week.label}
+            {playoff && !playoff.canPick ? "" : playoff ? ` · ${picksUsed}/${pickLimit} games picked` : ` · ${picksUsed}/${pickLimit} picks used`}
+          </span>
         </div>
+        {playoff && (
+          <p className="cc-hiddennote" style={{ marginTop: 0 }}>
+            {playoff.canPick ? "Playoffs: pick every game this week. Highest total moves on." : playoff.reason}
+          </p>
+        )}
 
         {games.map((game) => {
           const pick = myPick(game.id);
@@ -161,8 +173,10 @@ export default function PicksPage() {
                   </div>
                   <div className="cc-hiddennote">Only you can see this until kickoff.</div>
                 </>
-              ) : picksUsed >= 5 ? (
-                <div className="cc-hiddennote">You've already used all 5 picks this week.</div>
+              ) : playoff && !playoff.canPick ? (
+                <div className="cc-hiddennote">Picks are hidden until kickoff.</div>
+              ) : picksUsed >= pickLimit ? (
+                <div className="cc-hiddennote">You've already used all {pickLimit} picks this week.</div>
               ) : (
                 <div className="cc-matchup">
                   <button className="cc-sidebtn" onClick={() => submitPick(game, game.home_team)}>

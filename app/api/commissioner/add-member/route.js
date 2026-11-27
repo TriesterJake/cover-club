@@ -1,15 +1,19 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
+import { normalizeUsername, usernameError, passwordError, placeholderEmail } from "@/lib/usernames";
 
-// Commissioner adds someone by email. If they already have an account they
-// join the league right away; otherwise an invite is saved, and they can
-// create their account on the login page (no confirmation email involved).
+// Commissioner creates a brand-new person's account directly: display
+// name + login name + starting password. No email involved -- hand them
+// the login name and password and they can sign in right away.
 export async function POST(request) {
-  const { email: rawEmail } = await request.json().catch(() => ({}));
-  const email = String(rawEmail || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
-  }
+  const body = await request.json().catch(() => ({}));
+  const displayName = String(body.displayName || "").trim();
+  const username = normalizeUsername(body.username);
+  const password = String(body.password || "");
+
+  if (!displayName) return NextResponse.json({ error: "Enter the name the league will see." }, { status: 400 });
+  const problem = usernameError(username) || passwordError(password);
+  if (problem) return NextResponse.json({ error: problem }, { status: 400 });
 
   const supabase = supabaseServer();
   const { data: { user }, error: userErr } = await supabase.auth.getUser();
@@ -22,22 +26,22 @@ export async function POST(request) {
     return NextResponse.json({ error: "Only commissioners can do this" }, { status: 403 });
   }
 
-  const { data: profile } = await admin.from("profiles").select("id").eq("email", email).maybeSingle();
-  if (profile) {
-    const { data: already } = await admin
-      .from("league_members").select("user_id")
-      .eq("league_id", membership.league_id).eq("user_id", profile.id).maybeSingle();
-    if (already) return NextResponse.json({ error: "They're already in the league." }, { status: 400 });
+  const { data: taken } = await admin.from("profiles").select("id").eq("username", username).maybeSingle();
+  if (taken) return NextResponse.json({ error: "That login name is taken. Try another." }, { status: 409 });
 
-    const { error } = await admin
-      .from("league_members").insert({ league_id: membership.league_id, user_id: profile.id, role: "member" });
-    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-    return NextResponse.json({ status: "added" });
+  const { data: created, error: createErr } = await admin.auth.admin.createUser({
+    email: placeholderEmail(), password, email_confirm: true,
+  });
+  if (createErr) return NextResponse.json({ error: createErr.message }, { status: 400 });
+  const userId = created.user.id;
+
+  const { error: profileErr } = await admin.from("profiles")
+    .update({ username, display_name: displayName }).eq("id", userId);
+  const { error: memberErr } = profileErr ? { error: profileErr } : await admin
+    .from("league_members").insert({ league_id: membership.league_id, user_id: userId, role: "member" });
+  if (memberErr) {
+    await admin.auth.admin.deleteUser(userId); // don't leave a half-made account behind
+    return NextResponse.json({ error: "Couldn't add them. Please try again." }, { status: 500 });
   }
-
-  const { error } = await admin
-    .from("league_invites")
-    .upsert({ league_id: membership.league_id, email }, { onConflict: "league_id,email" });
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 });
-  return NextResponse.json({ status: "invited" });
+  return NextResponse.json({ ok: true });
 }

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
+import { fetchAllRows } from "@/lib/fetchAllRows";
+import { loadPlayoffState } from "@/lib/playoffs";
 
 export async function GET() {
   const supabase = supabaseServer();
@@ -41,9 +43,10 @@ export async function GET() {
   // are deliberately excluded here, even though they're real points on
   // the actual scoreboard. Mixing in a partial week's results is exactly
   // what caused the odds to swing oddly early in a week.
-  const { data: graded } = completedWeekIds.length
-    ? await admin.from("graded_picks").select("user_id, points").eq("game_status", "final").in("week_id", completedWeekIds)
-    : { data: [] };
+  const graded = completedWeekIds.length
+    ? await fetchAllRows(() => admin.from("graded_picks").select("id, user_id, points")
+        .eq("game_status", "final").in("week_id", completedWeekIds).order("id"))
+    : [];
   const totals = {};
   const gamesDecided = {};
   (leagueMembers || []).forEach((m) => { totals[m.user_id] = 0; gamesDecided[m.user_id] = 0; });
@@ -57,8 +60,24 @@ export async function GET() {
     pts: totals[m.user_id] || 0, gamesDecided: gamesDecided[m.user_id] || 0,
   }));
 
+  // Live bracket results for the two playoff rounds.
+  const state = await loadPlayoffState(admin, membership.league_id);
+  const nameOf = Object.fromEntries((leagueMembers || []).map((m) => [m.user_id, m.profiles?.display_name]));
+  const round = (week, r, winner) => week && {
+    label: week.label,
+    games: r.games,
+    complete: r.complete,
+    winner: winner ? nameOf[winner] : null,
+    scores: r.ids.map((id) => ({ seed: state.seedOf[id], name: nameOf[id], pts: r.points[id] || 0 })),
+  };
+  const bracket = {
+    r1: round(state.r1Week, state.r1, state.r1.winner),
+    r2: round(state.r2Week, state.r2, state.champion),
+    champion: state.champion ? nameOf[state.champion] : null,
+  };
+
   return NextResponse.json({
     isCommissioner: membership.role === "commissioner", seeds, standings,
-    weeksPlayed, weeksRemaining, picksPerWeek, possiblePoints,
+    weeksPlayed, weeksRemaining, picksPerWeek, possiblePoints, bracket,
   });
 }

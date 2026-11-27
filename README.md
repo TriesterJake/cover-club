@@ -37,18 +37,18 @@ itself).
 
 ## 4. Create your league and add people
 
-1. Visit your new site and sign in with your email (magic link).
-2. Since you have no league yet, you'll land on **Create your league** --
-   fill in a name and season year. You become commissioner automatically.
-3. In **Commissioner Tools**, use **Add member** to add family by email --
-   they just need to have visited the site and signed in once first (so
-   they exist in the system), then you can add them by typing their email.
-4. Want to wipe a test league before going live? **Commissioner Tools ->
-   Danger zone -> Delete this league** -- removes every week/game/pick in
-   it and can't be undone. Handy for exactly your situation: try it out
-   solo this weekend, delete it, then create the real one and add everyone
-   next week (or just keep the same league and add people to it -- either
-   works).
+1. Run `supabase/migrations/0011_username_login.sql` in the SQL Editor
+   (adds login names).
+2. Visit the site, choose **Starting a brand-new league?**, and create the
+   first account. Then fill in the league name and season -- you become
+   commissioner automatically.
+3. In **Commissioner Tools -> League members**, add each person with a
+   display name, a login name (e.g. `diane`) and a starting password, and
+   send them those. No email is needed. **Set login** on anyone's row
+   changes their login name or resets a forgotten password.
+4. Already backfilled someone's history under a placeholder account? Don't
+   delete it -- just use **Set login** on that row and hand them the login.
+   All their past picks stay attached.
 
 ## 5. Keep odds and scores updating automatically
 
@@ -76,15 +76,25 @@ header).
 - If a live pick ever needs correcting, the same tool works on the current
   week too.
 
+## 7. Playoffs
+
+- Top 4 in season standings make it. **Round 1** (NFL Wild Card weekend):
+  only seeds 3 & 4 pick, and they pick *every* game that week -- higher
+  total advances. **Round 2** (NFL Divisional weekend): seeds 1 & 2 plus
+  the round 1 winner pick every game -- highest total wins. Ties go to the
+  higher seed. Season standings count regular-season weeks only.
+- After Week 18: **Commissioner Tools -> Playoff seeds -> Seed top 4 from
+  standings**, then **Create the 2 playoff weeks**, then **Resync every
+  week now** once the NFL matchups are set.
+
 ## What's simplified for v1 (safe to improve later)
 
 - **One league per person** -- pages assume each signed-in person belongs
   to exactly one league. Fine for everyone in one family league; would
   need a league-switcher if someone's ever in more than one.
-- **Add-by-email requires a prior sign-in** -- there's no email-invite
-  system yet (nothing gets sent automatically). The person has to visit
-  the site and sign in once before a commissioner can add them. Fine for
-  "hey, go sign into this link" over text, less fine at real scale.
+- **No self-service password reset** -- people sign in with a login name,
+  not an email, so a forgotten password goes through the commissioner
+  (**Set login**).
 - **Playoff odds** are a lightweight Monte Carlo based on each person's
   scoring rate so far -- reasonable, not fancy. Easy to swap for a sharper
   model later.

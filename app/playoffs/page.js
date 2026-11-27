@@ -88,6 +88,7 @@ export default function PlayoffsPage() {
   const [possiblePoints, setPossiblePoints] = useState(0);
   const [picksPerWeek, setPicksPerWeek] = useState(5);
   const [seeds, setSeeds] = useState([]);
+  const [bracket, setBracket] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -96,6 +97,7 @@ export default function PlayoffsPage() {
       setLoadError(false);
       setIsCommissioner(data.isCommissioner);
       setSeeds(data.seeds || []);
+      setBracket(data.bracket || null);
       setWeeksPlayed(data.weeksPlayed || 0);
       setWeeksRemaining(data.weeksRemaining || 0);
       setPossiblePoints(data.possiblePoints || 0);
@@ -124,7 +126,12 @@ export default function PlayoffsPage() {
       <Nav isCommissioner={isCommissioner} />
       <div className="cc-body">
         <div className="cc-weeklabel" style={{ display: "block", marginBottom: 10 }}>Format</div>
-        <p className="cc-sub">Seeds 3 &amp; 4 face off pick&rsquo;em style through Wild Card round. The winner joins seeds 1 &amp; 2 (who get a bye) for the Divisional round. Whoever scores highest across those three takes the league.</p>
+        <p className="cc-sub">
+          The top 4 in the season standings make the playoffs. <strong>Round 1</strong> (NFL Wild Card weekend): only
+          seeds 3 &amp; 4 pick, and they pick <strong>every game</strong> that week &mdash; higher total advances.{" "}
+          <strong>Round 2</strong> (NFL Divisional weekend): seeds 1 &amp; 2 (who had a bye) and the round 1 winner pick
+          every game &mdash; highest total wins the league. Ties go to the higher seed.
+        </p>
 
         {seeds.length > 0 && (
           <>
@@ -137,6 +144,36 @@ export default function PlayoffsPage() {
             </div>
           </>
         )}
+
+        {bracket?.champion && (
+          <div className="cc-savedbanner" style={{ marginTop: 20 }}>🏆 {bracket.champion} wins the league!</div>
+        )}
+        {[bracket?.r1 && { key: "r1", title: "Round 1", ...bracket.r1 }, bracket?.r2 && { key: "r2", title: "Round 2", ...bracket.r2 }]
+          .filter(Boolean)
+          .map((r) => (
+            <div key={r.key}>
+              <div className="cc-weeklabel" style={{ display: "block", margin: "20px 0 10px" }}>
+                {r.title} &middot; {r.label}
+              </div>
+              {r.scores.length === 0 ? (
+                <p className="cc-hiddennote" style={{ marginTop: 0 }}>
+                  {r.key === "r1" ? "Waiting on seeds 3 and 4 to be set." : "Waiting on round 1 to finish."}
+                </p>
+              ) : (
+                <div className="cc-leaguepicks" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: "12px 16px" }}>
+                  {[...r.scores].sort((a, b) => b.pts - a.pts || a.seed - b.seed).map((sc) => (
+                    <div className="cc-leaguepickrow" key={sc.seed}>
+                      <span>{sc.name} <span className="cc-hiddennote">(seed {sc.seed})</span>{r.winner === sc.name && " ✓"}</span>
+                      <span className="cc-num">{sc.pts.toFixed(1)}</span>
+                    </div>
+                  ))}
+                  <div className="cc-hiddennote" style={{ marginTop: 6 }}>
+                    {r.games === 0 ? "Games haven't been added yet." : r.complete ? `Final · ${r.winner} ${r.key === "r1" ? "advances" : "wins"}` : `In progress · ${r.games} games`}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
 
         <div className="cc-weeklabel" style={{ display: "block", margin: "24px 0 4px" }}>Chance of making the playoffs</div>
         {weeksPlayed < 3 ? (

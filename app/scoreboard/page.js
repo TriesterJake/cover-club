@@ -19,6 +19,7 @@ export default function ScoreboardPage() {
   const [games, setGames] = useState([]);
   const [picks, setPicks] = useState([]);
   const [seasonPoints, setSeasonPoints] = useState({});
+  const [pickLimit, setPickLimit] = useState(5);
 
   useEffect(() => {
     (async () => {
@@ -52,6 +53,7 @@ export default function ScoreboardPage() {
         setGames(data.games || []);
         setPicks(data.picks || []);
         setMembers(data.members || []);
+        setPickLimit(data.pickLimit ?? 5);
       }
     } catch {
       setLoadError(true);
@@ -103,13 +105,13 @@ export default function ScoreboardPage() {
         ) : (
           <div className="cc-gridwrap">
             <table className="cc-grid">
-              <thead><tr><th>Name</th><th>Pick 1</th><th>Pick 2</th><th>Pick 3</th><th>Pick 4</th><th>Pick 5</th><th>Total</th></tr></thead>
+              <thead><tr><th>Name</th>{Array.from({ length: pickLimit }, (_, i) => <th key={i}>Pick {i + 1}</th>)}<th>Total</th></tr></thead>
               <tbody>
                 {[...members].sort((a, b) => totalFor(b.user_id) - totalFor(a.user_id)).map((m) => {
                   const mine = m.user_id === myId;
                   const theirPicks = games.filter((g) => pickFor(m.user_id, g.id));
                   const cells = [];
-                  for (let i = 0; i < 5; i++) {
+                  for (let i = 0; i < pickLimit; i++) {
                     const g = theirPicks[i];
                     if (!g) { cells.push(<td key={i}><span className="cc-cell open">—</span></td>); continue; }
                     const p = pickFor(m.user_id, g.id);

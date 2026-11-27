@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
 import { pickCurrentWeek } from "@/lib/currentWeek";
+import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, notEligibleReason } from "@/lib/playoffs";
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -59,6 +60,26 @@ export async function GET(request) {
     .from("league_members")
     .select("user_id, profiles(display_name)")
     .eq("league_id", membership.league_id);
+  let members = (leagueMembers || []).map((m) => ({ user_id: m.user_id, display_name: m.profiles?.display_name }));
+
+  // Regular weeks: everyone picks up to the league's weekly limit.
+  // Playoff weeks: only that round's players pick, and they pick every game.
+  let pickLimit;
+  let playoff = null;
+  if (isPlayoffWeek(week)) {
+    const state = await loadPlayoffState(admin, membership.league_id);
+    const eligible = eligibleUserIds(state, week);
+    members = members.filter((m) => eligible.includes(m.user_id));
+    pickLimit = (games || []).length;
+    playoff = {
+      canPick: eligible.includes(user.id),
+      reason: eligible.includes(user.id) ? null : notEligibleReason(state, week),
+      seedOf: state.seedOf,
+    };
+  } else {
+    const { data: league } = await admin.from("leagues").select("picks_per_week").eq("id", membership.league_id).single();
+    pickLimit = league?.picks_per_week ?? 5;
+  }
 
   return NextResponse.json({
     userId: user.id,
@@ -66,6 +87,8 @@ export async function GET(request) {
     week,
     games: games || [],
     picks: visiblePicks,
-    members: (leagueMembers || []).map((m) => ({ user_id: m.user_id, display_name: m.profiles?.display_name })),
+    members,
+    pickLimit,
+    playoff,
   });
 }

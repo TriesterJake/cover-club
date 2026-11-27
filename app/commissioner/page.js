@@ -50,10 +50,12 @@ export default function CommissionerPage() {
   const [games, setGames] = useState([]);
   const [picks, setPicks] = useState([]);
   const [warning, setWarning] = useState(null);
-  const [addEmail, setAddEmail] = useState("");
+  const [newMember, setNewMember] = useState({ displayName: "", username: "", password: "" });
   const [addError, setAddError] = useState(null);
   const [addInfo, setAddInfo] = useState(null);
-  const [invites, setInvites] = useState([]);
+  const [loginEdit, setLoginEdit] = useState(null); // { userId, username, password, error }
+  const [loginMsg, setLoginMsg] = useState(null);
+  const [playoffMsg, setPlayoffMsg] = useState(null);
   const [confirmDeleteText, setConfirmDeleteText] = useState("");
   const router = useRouter();
 
@@ -128,51 +130,92 @@ export default function CommissionerPage() {
     setWeeks(leagueWeeks || []);
     setSelectedWeek((prev) => prev || pickCurrentWeek(leagueWeeks || [])?.id || null);
 
-    const { data: leagueMembers } = await supabase.from("league_members").select("user_id, role, playoff_seed, profiles(display_name, email)").eq("league_id", membership.league_id);
-    setMembers((leagueMembers || []).map((m) => ({ user_id: m.user_id, display_name: m.profiles?.display_name, email: m.profiles?.email, role: m.role, playoff_seed: m.playoff_seed })));
-
-    try {
-      const res = await authedFetch("/api/commissioner/invites");
-      if (res.ok) setInvites((await res.json()).invites || []);
-    } catch {}
+    const { data: leagueMembers } = await supabase.from("league_members").select("user_id, role, playoff_seed, profiles(display_name, username)").eq("league_id", membership.league_id);
+    setMembers((leagueMembers || [])
+      .map((m) => ({ user_id: m.user_id, display_name: m.profiles?.display_name, username: m.profiles?.username, role: m.role, playoff_seed: m.playoff_seed }))
+      .sort((a, b) => (a.display_name || "").localeCompare(b.display_name || "")));
 
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
 
-  const addMemberByEmail = async () => {
+  const addMember = async () => {
     setAddError(null); setAddInfo(null);
-    if (!addEmail.trim()) return;
     const res = await authedFetch("/api/commissioner/add-member", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: addEmail }),
+      body: JSON.stringify(newMember),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) { setAddError(body.error || "Something went wrong"); return; }
-    setAddInfo(body.status === "added"
-      ? "Added -- they already had an account, so they're in the league now."
-      : "Invited. Tell them to open the site, choose \"Create an account\" with that email, and pick a password.");
-    setAddEmail("");
+    setAddInfo(`Added ${newMember.displayName}. They sign in with login name "${newMember.username.trim().toLowerCase()}" and the password you chose.`);
+    setNewMember({ displayName: "", username: "", password: "" });
     load();
   };
 
-  const removeInvite = async (id) => {
-    await authedFetch(`/api/commissioner/invites?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    load();
-  };
-
-  const resetPassword = async (userId, name) => {
-    const pw = window.prompt(`Set a temporary password for ${name || "this person"} (at least 8 characters). Tell them to change it on their Profile page.`);
-    if (!pw) return;
-    if (pw.length < 8) { alert("Password must be at least 8 characters."); return; }
-    const res = await authedFetch("/api/commissioner/reset-password", {
+  const saveLogin = async () => {
+    const { userId, username, password } = loginEdit;
+    const m = members.find((x) => x.user_id === userId);
+    const res = await authedFetch("/api/commissioner/set-login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, password: pw }),
+      body: JSON.stringify({ userId, username: username.trim() === (m?.username || "") ? null : username, password: password || null }),
     });
     const body = await res.json().catch(() => ({}));
-    alert(res.ok ? "Password updated." : (body.error || "Something went wrong"));
+    if (!res.ok) { setLoginEdit({ ...loginEdit, error: body.error || "Something went wrong" }); return; }
+    const finalName = username.trim().toLowerCase() || m?.username;
+    setLoginMsg(`${m?.display_name}: login name "${finalName}"${password ? ", password updated" : ""}.`);
+    setLoginEdit(null);
+    load();
+  };
+
+  // Seeds 1-4 from the regular-season standings (highest points = seed 1).
+  const seedFromStandings = async () => {
+    setSeedMsg(null);
+    const res = await authedFetch("/api/season-totals");
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setSeedMsg(body.error || "Couldn't load standings."); return; }
+    const ranked = (body.members || [])
+      .map((m) => ({ ...m, pts: body.totals?.[m.user_id] || 0 }))
+      .sort((a, b) => b.pts - a.pts);
+    if (ranked.length < 4) { setSeedMsg("You need at least 4 people for the playoffs."); return; }
+    const tieAt4 = ranked[4] && ranked[4].pts === ranked[3].pts;
+    if (!window.confirm(
+      "Set seeds from the standings?\n\n" + ranked.slice(0, 4).map((m, i) => `${i + 1}. ${m.display_name} (${m.pts.toFixed(1)})`).join("\n") +
+      (tieAt4 ? `\n\nHeads up: ${ranked[4].display_name} is tied with seed 4. Adjust by hand after if needed.` : "")
+    )) return;
+    for (const m of members.filter((x) => x.playoff_seed)) {
+      await authedFetch("/api/commissioner/set-seed", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: m.user_id, seed: null }),
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      await authedFetch("/api/commissioner/set-seed", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: ranked[i].user_id, seed: i + 1 }),
+      });
+    }
+    load();
+  };
+
+  // Adds the two playoff weeks right after the last regular-season week:
+  // Round 1 = NFL Wild Card weekend, Round 2 = NFL Divisional weekend.
+  const createPlayoffWeeks = async () => {
+    setPlayoffMsg(null);
+    const regular = weeks.filter((w) => w.type === "regular" && w.end_date).sort((a, b) => b.week_number - a.week_number);
+    if (!regular.length) { setPlayoffMsg("Set up the regular season first."); return; }
+    const last = regular[0];
+    const addDays = (d, n) => new Date(new Date(d + "T00:00:00Z").getTime() + n * 86400000).toISOString().slice(0, 10);
+    const rows = [
+      { week_number: last.week_number + 1, label: "Playoffs R1", type: "playoff_r1", start_date: addDays(last.end_date, 1), end_date: addDays(last.end_date, 7) },
+      { week_number: last.week_number + 2, label: "Playoffs R2", type: "playoff_r2", start_date: addDays(last.end_date, 8), end_date: addDays(last.end_date, 14) },
+    ].filter((r) => !weeks.some((w) => w.type === r.type));
+    if (!rows.length) { setPlayoffMsg("Both playoff weeks already exist."); return; }
+    const { error } = await supabase.from("weeks").insert(rows.map((r) => ({ ...r, league_id: leagueId })));
+    if (error) { setPlayoffMsg(error.message); return; }
+    setPlayoffMsg(`Created ${rows.map((r) => `${r.label} (${r.start_date} to ${r.end_date})`).join(" and ")}. Hit "Resync every week now" once the NFL playoff matchups are set to pull in the games.`);
+    load();
   };
 
   const removeMember = async (userId) => {
@@ -238,11 +281,14 @@ export default function CommissionerPage() {
 
   const pickFor = (userId, gameId) => picks.find((p) => p.user_id === userId && p.game_id === gameId);
   const pickCount = (userId) => picks.filter((p) => p.user_id === userId).length;
+  const selectedWeekRow = weeks.find((w) => w.id === selectedWeek);
+  const isPlayoff = selectedWeekRow?.type === "playoff_r1" || selectedWeekRow?.type === "playoff_r2";
+  const pickLimit = isPlayoff ? games.length : 5;
 
   const setPick = async (game, userId, team, line) => {
     const existing = pickFor(userId, game.id);
-    if (!existing && pickCount(userId) >= 5) {
-      setWarning(`${members.find((m) => m.user_id === userId)?.display_name} already has 5 picks this week. Remove one before adding another.`);
+    if (!existing && pickCount(userId) >= pickLimit) {
+      setWarning(`${members.find((m) => m.user_id === userId)?.display_name} already has ${pickLimit} picks this week. Remove one before adding another.`);
       return;
     }
     setWarning(null);
@@ -302,43 +348,60 @@ export default function CommissionerPage() {
         <details style={{ marginBottom: 18 }} open>
           <summary className="cc-namelink" style={{ cursor: "pointer" }}>League members ({members.length})</summary>
           <div style={{ marginTop: 10 }}>
+            <p className="cc-hiddennote" style={{ marginTop: 0 }}>
+              Everyone signs in with a login name and password -- no email needed. Use &ldquo;Set login&rdquo; to give
+              someone already in the league (with all their past picks) a login, or to reset a forgotten password.
+            </p>
             {members.map((m) => (
-              <div className="cc-leaguepickrow" key={m.user_id}>
-                <span>{m.display_name} {m.role === "commissioner" && <span className="cc-badge" style={{ marginLeft: 6, marginBottom: 0 }}>commissioner</span>}</span>
-                <span>
-                  <button className="cc-namelink" style={{ marginRight: 12 }} onClick={() => resetPassword(m.user_id, m.display_name)}>Reset password</button>
-                  {m.user_id !== myId && <button className="cc-namelink" onClick={() => removeMember(m.user_id)}>Remove</button>}
-                </span>
+              <div key={m.user_id}>
+                <div className="cc-leaguepickrow">
+                  <span>
+                    {m.display_name} {m.role === "commissioner" && <span className="cc-badge" style={{ marginLeft: 6, marginBottom: 0 }}>commissioner</span>}
+                    <br />
+                    <span className="cc-hiddennote">{m.username ? `login: ${m.username}` : "no login name yet"}</span>
+                  </span>
+                  <span>
+                    <button className="cc-namelink" style={{ marginRight: 12 }} onClick={() => { setLoginMsg(null); setLoginEdit({ userId: m.user_id, username: m.username || "", password: "", error: null }); }}>Set login</button>
+                    {m.user_id !== myId && <button className="cc-namelink" onClick={() => removeMember(m.user_id)}>Remove</button>}
+                  </span>
+                </div>
+                {loginEdit?.userId === m.user_id && (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "4px 0 12px" }}>
+                    <input placeholder="Login name, e.g. diane" autoCapitalize="none" value={loginEdit.username} onChange={(e) => setLoginEdit({ ...loginEdit, username: e.target.value })} style={{ padding: 8, width: 170 }} />
+                    <input placeholder={m.username ? "New password (blank = keep)" : "Password"} value={loginEdit.password} onChange={(e) => setLoginEdit({ ...loginEdit, password: e.target.value })} style={{ padding: 8, width: 200 }} />
+                    <button className="cc-savebtn" onClick={saveLogin}>Save</button>
+                    <button className="cc-namelink" onClick={() => setLoginEdit(null)}>Cancel</button>
+                    {loginEdit.error && <div className="cc-warning" style={{ width: "100%" }}>{loginEdit.error}</div>}
+                  </div>
+                )}
               </div>
             ))}
-            {invites.length > 0 && (
-              <>
-                <div className="cc-hiddennote" style={{ marginTop: 14 }}>Invited, haven't created an account yet:</div>
-                {invites.map((i) => (
-                  <div className="cc-leaguepickrow" key={i.id}>
-                    <span>{i.email}</span>
-                    <button className="cc-namelink" onClick={() => removeInvite(i.id)}>Cancel invite</button>
-                  </div>
-                ))}
-              </>
-            )}
-            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-              <input placeholder="family.member@email.com" value={addEmail} onChange={(e) => setAddEmail(e.target.value)} style={{ padding: 8, flex: 1, minWidth: 200 }} />
-              <button className="cc-savebtn" onClick={addMemberByEmail}>Add member</button>
+            {loginMsg && <div className="cc-savedbanner" style={{ marginTop: 10 }}>{loginMsg}</div>}
+            <div className="cc-hiddennote" style={{ marginTop: 16 }}>Add someone new:</div>
+            <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
+              <input placeholder="Name the league sees" value={newMember.displayName} onChange={(e) => setNewMember({ ...newMember, displayName: e.target.value })} style={{ padding: 8, width: 170 }} />
+              <input placeholder="Login name" autoCapitalize="none" value={newMember.username} onChange={(e) => setNewMember({ ...newMember, username: e.target.value })} style={{ padding: 8, width: 140 }} />
+              <input placeholder="Password (6+ characters)" value={newMember.password} onChange={(e) => setNewMember({ ...newMember, password: e.target.value })} style={{ padding: 8, width: 190 }} />
+              <button className="cc-savebtn" onClick={addMember}>Add member</button>
             </div>
             {addError && <div className="cc-warning">{addError}</div>}
             {addInfo && <div className="cc-savedbanner" style={{ marginTop: 10 }}>{addInfo}</div>}
-            <p className="cc-hiddennote">Add their email, then they open the site, tap &ldquo;Create an account&rdquo; with that same email, and choose a password. No confirmation email needed.</p>
+            <p className="cc-hiddennote">They can change their password later on their Profile page.</p>
           </div>
         </details>
 
         <details style={{ marginBottom: 18 }}>
           <summary className="cc-namelink" style={{ cursor: "pointer" }}>Playoff seeds</summary>
           <p className="cc-hiddennote" style={{ marginTop: 8 }}>
-            Set once the regular season ends. Seeds 1 &amp; 2 get a bye into the final round; 3 &amp; 4 play each
-            other in the Wild Card week. Each seed number can only belong to one person -- assigning it to someone
-            else automatically clears it from whoever had it.
+            Set once the regular season ends. Round 1: only seeds 3 &amp; 4 pick, every game that week. Round 2:
+            seeds 1 &amp; 2 plus the round 1 winner pick every game. Each seed number can only belong to one person --
+            assigning it to someone else automatically clears it from whoever had it.
           </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+            <button className="cc-savebtn" onClick={seedFromStandings}>Seed top 4 from standings</button>
+            <button className="cc-savebtn" onClick={createPlayoffWeeks}>Create the 2 playoff weeks</button>
+          </div>
+          {playoffMsg && <div className="cc-savedbanner" style={{ marginTop: 10 }}>{playoffMsg}</div>}
           <div style={{ marginTop: 10 }}>
             {members.map((m) => (
               <div className="cc-leaguepickrow" key={m.user_id}>
@@ -395,8 +458,8 @@ export default function CommissionerPage() {
             <input placeholder="Week #" type="number" value={newWeekNumber} onChange={(e) => setNewWeekNumber(e.target.value)} style={{ padding: 8, width: 80 }} />
             <select value={newWeekType} onChange={(e) => setNewWeekType(e.target.value)} style={{ padding: 8 }}>
               <option value="regular">Regular season</option>
-              <option value="playoff_r1">Wild Card</option>
-              <option value="playoff_r2">Divisional</option>
+              <option value="playoff_r1">Playoffs round 1 (Wild Card)</option>
+              <option value="playoff_r2">Playoffs round 2 (Divisional)</option>
             </select>
             <input type="date" value={newWeekStart} onChange={(e) => setNewWeekStart(e.target.value)} style={{ padding: 8 }} title="Start date (for sorting games into this week)" />
             <input type="date" value={newWeekEnd} onChange={(e) => setNewWeekEnd(e.target.value)} style={{ padding: 8 }} title="End date" />
@@ -470,7 +533,7 @@ export default function CommissionerPage() {
                   ))}
                   <tr>
                     <td className="name-cell">Picks used</td>
-                    {members.map((m) => <td key={m.user_id} className="cc-num">{pickCount(m.user_id)}/5</td>)}
+                    {members.map((m) => <td key={m.user_id} className="cc-num">{pickCount(m.user_id)}/{pickLimit}</td>)}
                   </tr>
                 </tbody>
               </table>
@@ -484,7 +547,7 @@ export default function CommissionerPage() {
           <div style={{ marginTop: 10 }}>
             <p className="cc-hiddennote" style={{ marginTop: 0 }}>
               Deleting the league permanently removes every week, game, and pick in it -- there's no undo. Useful
-              for clearing out a test league before you invite everyone for real.
+              for clearing out a test league before you add everyone for real.
             </p>
             <div className="cc-field">
               <label>Type the league name ({leagueName}) to confirm</label>

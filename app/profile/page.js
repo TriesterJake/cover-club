@@ -10,7 +10,7 @@ export default function ProfilePage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [isCommissioner, setIsCommissioner] = useState(false);
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [name, setName] = useState("");
   const [saved, setSaved] = useState(false);
 
@@ -18,9 +18,9 @@ export default function ProfilePage() {
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      setEmail(user.email);
-      const { data: profile } = await supabase.from("profiles").select("display_name").eq("id", user.id).single();
+      const { data: profile } = await supabase.from("profiles").select("display_name, username").eq("id", user.id).single();
       setName(profile?.display_name || "");
+      setUsername(profile?.username || user.email || "");
       const { data: membership } = await supabase.from("league_members").select("role").eq("user_id", user.id).limit(1).single();
       setIsCommissioner(membership?.role === "commissioner");
       setLoading(false);
@@ -40,7 +40,7 @@ export default function ProfilePage() {
 
   const changePassword = async () => {
     setPwMsg(null);
-    if (pw.length < 8) { setPwMsg({ bad: true, text: "Password must be at least 8 characters." }); return; }
+    if (pw.length < 6) { setPwMsg({ bad: true, text: "Password must be at least 6 characters." }); return; }
     if (pw !== pw2) { setPwMsg({ bad: true, text: "Passwords don't match." }); return; }
     const { error } = await supabase.auth.updateUser({ password: pw });
     if (error) { setPwMsg({ bad: true, text: error.message }); return; }
@@ -68,8 +68,8 @@ export default function ProfilePage() {
       <Nav isCommissioner={isCommissioner} />
       <div className="cc-body">
         <div className="cc-weeklabel" style={{ display: "block", marginBottom: 10 }}>Your profile</div>
-        <p className="cc-hiddennote" style={{ marginTop: 0 }}>You sign in with your email and password, but the league sees your display name everywhere instead.</p>
-        <div className="cc-field"><label>Email (used to sign in)</label><input value={email} disabled /></div>
+        <p className="cc-hiddennote" style={{ marginTop: 0 }}>You sign in with your login name and password; the league sees your display name everywhere.</p>
+        <div className="cc-field"><label>Login name (ask the commissioner to change it)</label><input value={username} disabled /></div>
         <div className="cc-field"><label>Display name (shown to the league)</label><input value={name} onChange={(e) => { setName(e.target.value); setSaved(false); }} /></div>
         <button className="cc-savebtn" onClick={save}>Save name</button>
         {saved && <div className="cc-savedbanner" style={{ marginTop: 14 }}>Saved.</div>}
@@ -89,7 +89,7 @@ export default function ProfilePage() {
             <summary className="cc-namelink" style={{ cursor: "pointer", color: "#E58C7C" }}>Leave this league</summary>
             <p className="cc-hiddennote" style={{ marginTop: 8 }}>
               Removes you from the league. Your past picks stay in the history, but you'll stop appearing in
-              current weeks and would need the commissioner to add you back by email to rejoin.
+              current weeks and would need the commissioner to add you back to rejoin.
             </p>
             <button className="cc-savebtn" style={{ background: "var(--loss)", color: "#fff" }} onClick={leaveLeague}>
               Leave league

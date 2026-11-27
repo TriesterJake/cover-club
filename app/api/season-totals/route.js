@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
+import { fetchAllRows } from "@/lib/fetchAllRows";
 
 export async function GET() {
   const supabase = supabaseServer();
@@ -14,8 +15,15 @@ export async function GET() {
   const { data: leagueMembers } = await admin
     .from("league_members").select("user_id, profiles(display_name)").eq("league_id", membership.league_id);
 
-  const { data: graded } = await admin
-    .from("graded_picks").select("user_id, points").eq("game_status", "final");
+  // Season standings are the regular season only -- playoff rounds are
+  // scored separately on the Playoffs page.
+  const { data: regularWeeks } = await admin
+    .from("weeks").select("id").eq("league_id", membership.league_id).eq("type", "regular");
+  const weekIds = (regularWeeks || []).map((w) => w.id);
+  const graded = weekIds.length
+    ? await fetchAllRows(() => admin.from("graded_picks").select("id, user_id, points")
+        .eq("game_status", "final").in("week_id", weekIds).order("id"))
+    : [];
 
   const totals = {};
   (graded || []).forEach((g) => { totals[g.user_id] = (totals[g.user_id] || 0) + Number(g.points); });

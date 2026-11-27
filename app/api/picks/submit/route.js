@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
+import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, notEligibleReason } from "@/lib/playoffs";
 
 export async function POST(request) {
   const { gameId, team, line: clientLine } = await request.json();
@@ -45,18 +46,18 @@ export async function POST(request) {
     return NextResponse.json({ error: "You already picked this game -- picks are final." }, { status: 400 });
   }
 
-  const { data: league } = await admin.from("leagues").select("picks_per_week").eq(
-    "id", (await admin.from("weeks").select("league_id").eq("id", game.week_id).single()).data.league_id
-  ).single();
+  const { data: week } = await admin.from("weeks").select("*").eq("id", game.week_id).single();
 
-  const { data: weekGames } = await admin.from("games").select("id").eq("week_id", game.week_id);
-  const weekGameIds = (weekGames || []).map((g) => g.id);
-  const { count: picksThisWeek } = await admin
-    .from("picks").select("id", { count: "exact", head: true })
-    .eq("user_id", user.id).in("game_id", weekGameIds);
-
-  if ((picksThisWeek || 0) >= (league?.picks_per_week ?? 5)) {
-    return NextResponse.json({ error: `You've already used all ${league?.picks_per_week ?? 5} picks this week.` }, { status: 400 });
+  // Playoff weeks: only that round's players pick, and they pick every
+  // game, so there's no weekly limit to check.
+  if (isPlayoffWeek(week)) {
+    const state = await loadPlayoffState(admin, week.league_id);
+    if (!eligibleUserIds(state, week).includes(user.id)) {
+      return NextResponse.json({ error: notEligibleReason(state, week) }, { status: 403 });
+    }
+  } else {
+    const limitErr = await weeklyLimitError(admin, week, game.week_id, user.id);
+    if (limitErr) return limitErr;
   }
 
   const { error: insertErr } = await admin.from("picks").insert({
@@ -65,4 +66,19 @@ export async function POST(request) {
   if (insertErr) return NextResponse.json({ error: insertErr.message }, { status: 400 });
 
   return NextResponse.json({ ok: true });
+}
+
+async function weeklyLimitError(admin, week, weekId, userId) {
+  const { data: league } = await admin.from("leagues").select("picks_per_week").eq("id", week.league_id).single();
+
+  const { data: weekGames } = await admin.from("games").select("id").eq("week_id", weekId);
+  const weekGameIds = (weekGames || []).map((g) => g.id);
+  const { count: picksThisWeek } = await admin
+    .from("picks").select("id", { count: "exact", head: true })
+    .eq("user_id", userId).in("game_id", weekGameIds);
+
+  if ((picksThisWeek || 0) >= (league?.picks_per_week ?? 5)) {
+    return NextResponse.json({ error: `You've already used all ${league?.picks_per_week ?? 5} picks this week.` }, { status: 400 });
+  }
+  return null;
 }
