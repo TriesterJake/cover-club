@@ -36,11 +36,19 @@ export async function POST(request) {
   if (username) {
     const { data: taken } = await admin.from("profiles").select("id").eq("username", username).neq("id", userId).maybeSingle();
     if (taken) return NextResponse.json({ error: "That login name is taken. Try another." }, { status: 409 });
-    const { error } = await admin.from("profiles").update({ username }).eq("id", userId);
-    if (error) return NextResponse.json({ error: error.message }, { status: 400 });
   }
+  // Password first: if Supabase Auth rejects it, nothing has been saved yet.
   if (password) {
     const { error } = await admin.auth.admin.updateUserById(userId, { password });
+    if (error) {
+      const msg = /database error loading user/i.test(error.message)
+        ? "Supabase couldn't load this account, so the password wasn't saved. This happens with accounts created directly in SQL: run the auth.users repair query, then try again."
+        : error.message;
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
+  }
+  if (username) {
+    const { error } = await admin.from("profiles").update({ username }).eq("id", userId);
     if (error) return NextResponse.json({ error: error.message }, { status: 400 });
   }
   return NextResponse.json({ ok: true });
