@@ -3,6 +3,15 @@ import { NextResponse } from "next/server";
 
 export async function middleware(request) {
   let response = NextResponse.next({ request: { headers: request.headers } });
+  const written = [];
+  const setCookie = (cookie) => {
+    written.push(cookie);
+    request.cookies.set(cookie);
+    // Rebuild the response so it carries the updated request cookies, then
+    // re-apply every cookie written so far (a session can span several).
+    response = NextResponse.next({ request: { headers: request.headers } });
+    written.forEach((c) => response.cookies.set(c));
+  };
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -10,12 +19,12 @@ export async function middleware(request) {
     {
       cookies: {
         get(name) { return request.cookies.get(name)?.value; },
-        set(name, value, options) {
-          response.cookies.set({ name, value, ...options });
-        },
-        remove(name, options) {
-          response.cookies.set({ name, value: "", ...options });
-        },
+        // When the session gets refreshed here, write the new cookies onto
+        // the incoming request too (not just the response), so the page or
+        // API route handling this request sees the fresh session instead of
+        // the expired one -- otherwise saves fail with "Not signed in".
+        set(name, value, options) { setCookie({ name, value, ...options }); },
+        remove(name, options) { setCookie({ name, value: "", ...options }); },
       },
     }
   );
