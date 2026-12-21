@@ -3,30 +3,39 @@ import { useEffect, useState } from "react";
 import { fetchJsonWithRetry } from "@/lib/fetchJson";
 import Nav from "@/components/Nav";
 
-// Monte Carlo simulation: projects everyone's remaining weeks forward many
-// times and counts how often each person actually lands in the top 4,
-// which is what makes this a genuine relative comparison against the real
-// field in this league -- not a comparison against some fixed external
-// bar that may not match how this particular season is playing out.
+// Monte Carlo simulation: plays out everyone's remaining picks many times
+// and counts how often each person finishes in the top 4.
 //
-// There are two genuinely different kinds of uncertainty here, and both
-// need to be modeled or this overreacts to early weeks:
-//   1. Week-to-week luck -- even a known-skill person has good/bad weeks.
-//   2. Uncertainty about someone's true skill itself -- with only a
-//      little data, we don't actually know who's better yet, even after
-//      blending toward the league's own current average. This second
-//      kind is what was missing before: shrinking the *estimate* still
-//      lets the simulation compound a small, fixed "known" edge into
-//      near-certainty over many weeks. The fix is to redraw each
-//      person's plausible skill level fresh in every trial (wider spread
-//      early in the season, narrower once more real games are decided),
-//      then simulate that trial's weekly luck around it.
-const PRIOR_WEIGHT = 25; // roughly 5 weeks' worth of picks before someone's own results outweigh the group average
+// What went wrong before (it showed people at 100% who could still miss):
+//   1. Weekly luck was too small. It added a fixed +-0.8 points a week,
+//      but 5 near-coin-flip picks really swing about +-1.1 points a week.
+//      That made leads look much safer than they are.
+//   2. 99.5% and up was rounded to "100%", so a strong favorite looked
+//      locked in.
+// Now each remaining pick is simulated as a win, push or loss, and 100% or
+// 0% is shown only when it's mathematically certain (see clinchStatus).
+const PRIOR_WEIGHT = 25; // ~5 weeks of picks before someone's own record outweighs the league average
+const PUSH_RATE = 0.03; // share of picks that land exactly on the number
 
-function bellNoise(sd) {
-  // Sum of three uniforms is a cheap, dependency-free approximation of a
-  // normal distribution; scaled here to have the given standard deviation.
-  return (Math.random() + Math.random() + Math.random() - 1.5) * (sd / 0.5);
+function normal() {
+  // Standard normal draw (Box-Muller).
+  const u = 1 - Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random());
+}
+
+// Exact checks, no simulation. Clinched: even scoring 0 the rest of the way,
+// fewer than 4 others could catch them, even if every other player hit every
+// pick (ties count against them, to be safe). Eliminated: 4 people are already
+// ahead of the most points they can reach.
+function clinchStatus(standings, maxRemaining) {
+  const status = {};
+  standings.forEach((s) => {
+    const others = standings.filter((o) => o.user_id !== s.user_id);
+    const canCatch = others.filter((o) => o.pts + maxRemaining >= s.pts).length;
+    const alreadyBeyond = others.filter((o) => o.pts > s.pts + maxRemaining).length;
+    status[s.user_id] = canCatch < 4 ? "clinched" : alreadyBeyond >= 4 ? "eliminated" : "open";
+  });
+  return status;
 }
 
 // Everyone is treated as making a full set of picks every week, whether
@@ -34,48 +43,54 @@ function bellNoise(sd) {
 // So every person's rate is (points earned) / (points available so far),
 // and the points available so far (weeks played x picks per week) is the
 // same number for everyone.
-function estimatePlayoffOdds(standings, weeksRemaining, possiblePoints, picksPerWeek = 5, trials = 3000) {
-  if (weeksRemaining <= 0) {
-    const sorted = [...standings].sort((a, b) => b.pts - a.pts);
-    const result = {};
-    sorted.forEach((s, i) => { result[s.user_id] = i < 4 ? 100 : 0; });
-    return result;
+function estimatePlayoffOdds(standings, weeksRemaining, possiblePoints, picksPerWeek = 5, trials = 5000) {
+  const remainingPicks = Math.max(0, weeksRemaining) * picksPerWeek;
+  const status = clinchStatus(standings, remainingPicks);
+  const result = {};
+  const settled = (s) => { result[s.user_id] = status[s.user_id] === "clinched" ? 100 : 0; };
+
+  if (remainingPicks === 0) {
+    standings.forEach(settled);
+    return { pct: result, status };
   }
 
   const totalPoints = standings.reduce((sum, s) => sum + s.pts, 0);
   const totalAvailable = standings.length * possiblePoints;
-  const leagueAvgPerPick = totalAvailable > 0 ? totalPoints / totalAvailable : 0.5;
+  const leagueRate = totalAvailable > 0 ? totalPoints / totalAvailable : 0.5;
 
-  const meanPerWeek = {};
-  const skillUncertaintySD = {};
-  standings.forEach((s) => {
-    const n = possiblePoints + PRIOR_WEIGHT;
-    const blended = (s.pts + PRIOR_WEIGHT * leagueAvgPerPick) / n;
-    meanPerWeek[s.user_id] = blended * picksPerWeek;
-    // How uncertain are we about this person's TRUE rate, not just this
-    // week's luck? Shrinks as more weeks go by.
-    skillUncertaintySD[s.user_id] = Math.sqrt(0.25 / n) * picksPerWeek;
-  });
+  // Each person's likely win rate per pick: their own record blended toward
+  // the league average, plus how unsure we still are of it.
+  const n = possiblePoints + PRIOR_WEIGHT;
+  const rate = {};
+  standings.forEach((s) => { rate[s.user_id] = (s.pts + PRIOR_WEIGHT * leagueRate) / n; });
+  const skillSD = Math.sqrt(0.25 / n);
 
-  const madePlayoffs = Object.fromEntries(standings.map((s) => [s.user_id, 0]));
+  const made = Object.fromEntries(standings.map((s) => [s.user_id, 0]));
   for (let t = 0; t < trials; t++) {
     const projected = standings.map((s) => {
-      // Redraw this trial's plausible "true" skill level -- this is what
-      // actually keeps early weeks humble, since in many trials a
-      // currently-behind person's true skill draws out ahead anyway.
-      const trueRate = meanPerWeek[s.user_id] + bellNoise(skillUncertaintySD[s.user_id]);
+      // This trial's "true" skill, then every remaining pick played out.
+      const p = Math.min(0.95, Math.max(0.05, rate[s.user_id] + skillSD * normal()));
+      // Win chance on a non-push pick, so the average points per pick equals p.
+      const winIfNotPush = Math.max(0, (p - PUSH_RATE / 2) / (1 - PUSH_RATE));
       let total = s.pts;
-      for (let w = 0; w < weeksRemaining; w++) {
-        total += Math.max(0, trueRate + bellNoise(0.8)); // this week's luck around that trial's skill level
+      for (let k = 0; k < remainingPicks; k++) {
+        const r = Math.random();
+        if (r < PUSH_RATE) total += 0.5;
+        else if (Math.random() < winIfNotPush) total += 1;
       }
-      return { user_id: s.user_id, total };
+      // Random tiebreak, so ties don't always favor whoever is listed first.
+      return { user_id: s.user_id, total, tie: Math.random() };
     });
-    projected.sort((a, b) => b.total - a.total);
-    projected.slice(0, 4).forEach((p) => { madePlayoffs[p.user_id]++; });
+    projected.sort((a, b) => b.total - a.total || a.tie - b.tie);
+    projected.slice(0, 4).forEach((q) => { made[q.user_id]++; });
   }
-  const pct = {};
-  standings.forEach((s) => { pct[s.user_id] = Math.round((madePlayoffs[s.user_id] / trials) * 100); });
-  return pct;
+
+  standings.forEach((s) => {
+    if (status[s.user_id] !== "open") return settled(s);
+    // Not mathematically decided, so never show 0% or 100%.
+    result[s.user_id] = Math.min(99, Math.max(1, Math.round((made[s.user_id] / trials) * 100)));
+  });
+  return { pct: result, status };
 }
 
 export default function PlayoffsPage() {
@@ -118,7 +133,10 @@ export default function PlayoffsPage() {
     </>
   );
 
-  const odds = estimatePlayoffOdds(standings, weeksRemaining, possiblePoints, picksPerWeek);
+  const { pct: odds, status: oddsStatus } = estimatePlayoffOdds(standings, weeksRemaining, possiblePoints, picksPerWeek);
+  const oddsLabel = (id) =>
+    oddsStatus[id] === "clinched" ? "Clinched" : oddsStatus[id] === "eliminated" ? "Out" :
+    odds[id] >= 99 ? ">99%" : odds[id] <= 1 ? "<1%" : `${odds[id]}%`;
   const bracketSeed = (n) => seeds.find((s) => s.playoff_seed === n)?.display_name || `Seed ${n}`;
 
   return (
@@ -190,7 +208,7 @@ export default function PlayoffsPage() {
             </p>
             {[...standings].sort((a, b) => (odds[b.user_id] || 0) - (odds[a.user_id] || 0)).map((s) => (
               <div className="cc-oddsrow" key={s.user_id} style={{ marginBottom: 12 }}>
-                <div className="cc-leaguepickrow"><span>{s.display_name}</span><span className="cc-num">{odds[s.user_id]}%</span></div>
+                <div className="cc-leaguepickrow"><span>{s.display_name}</span><span className="cc-num">{oddsLabel(s.user_id)}</span></div>
                 <div style={{ background: "rgba(255,255,255,0.07)", borderRadius: 3, height: 8, overflow: "hidden" }}>
                   <div style={{ background: "var(--accent)", height: "100%", width: `${odds[s.user_id]}%` }}></div>
                 </div>
