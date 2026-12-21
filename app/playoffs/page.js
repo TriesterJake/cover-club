@@ -14,7 +14,23 @@ import Nav from "@/components/Nav";
 //      locked in.
 // Now each remaining pick is simulated as a win, push or loss, and 100% or
 // 0% is shown only when it's mathematically certain (see clinchStatus).
-const PRIOR_WEIGHT = 25; // ~5 weeks of picks before someone's own record outweighs the league average
+// How much of someone's record is real skill. Two peer-reviewed studies:
+//  - Levitt (2004, Economic Journal 114:223-246): ~20,000 NFL picks against
+//    the spread by 285 high-stakes contest bettors. No evidence that skill
+//    differed between bettors; past top-quartile bettors were projected to
+//    win only 49.0% of later picks, and past record explained almost none
+//    of future results (R^2 = 0.0004).
+//  - Metz & Jog (2023, Applied Economics Letters 30:2525-2529): Westgate
+//    SuperContest 2013-18. Entrants as a group did no better than a coin
+//    flip, though the more skilled entrants avoided one common bias.
+// Neither found zero skill for certain, and a family league has a wider mix
+// of pickers than a high-stakes contest, so we allow a real but modest
+// spread: true win rates that differ by about +-2.5 points from person to
+// person (e.g. 47.5% to 52.5%). As a prior that's 0.25 / 0.025^2 = 400
+// picks at the league-average rate, which is how far each record is pulled
+// toward the average.
+const SKILL_SD = 0.025;
+const PRIOR_WEIGHT = 0.25 / (SKILL_SD * SKILL_SD); // = 400
 const PUSH_RATE = 0.03; // share of picks that land exactly on the number
 
 function normal() {
