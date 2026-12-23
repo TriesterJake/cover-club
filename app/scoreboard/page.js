@@ -20,6 +20,7 @@ export default function ScoreboardPage() {
   const [picks, setPicks] = useState([]);
   const [seasonPoints, setSeasonPoints] = useState({});
   const [pickLimit, setPickLimit] = useState(5);
+  const [playoff, setPlayoff] = useState(null);
 
   useEffect(() => {
     (async () => {
@@ -54,6 +55,7 @@ export default function ScoreboardPage() {
         setPicks(data.picks || []);
         setMembers(data.members || []);
         setPickLimit(data.pickLimit ?? 5);
+        setPlayoff(data.playoff || null);
       }
     } catch {
       setLoadError(true);
@@ -103,6 +105,13 @@ export default function ScoreboardPage() {
             </tbody>
           </table>
         ) : (
+          <>
+          {playoff && (
+            <p className="cc-hiddennote" style={{ marginTop: 0 }}>
+              {playoff.round}: only this round&rsquo;s players are shown. See the <a href="/playoffs" className="cc-namelink">Playoffs tab</a> for
+              every game, tiebreakers and the bracket.
+            </p>
+          )}
           <div className="cc-gridwrap">
             <table className="cc-grid">
               <thead><tr><th>Name</th>{Array.from({ length: pickLimit }, (_, i) => <th key={i}>Pick {i + 1}</th>)}<th>Total</th></tr></thead>
@@ -145,6 +154,7 @@ export default function ScoreboardPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </>

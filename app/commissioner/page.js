@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabaseClient";
 import { authedFetch } from "@/lib/authedFetch";
 import { pickCurrentWeek } from "@/lib/currentWeek";
+import { pickLimitFor, tiebreakerGame, hasTotalTiebreaker } from "@/lib/playoffs";
 import Nav from "@/components/Nav";
 
 function LineInput({ value, onCommit }) {
@@ -70,6 +71,7 @@ export default function CommissionerPage() {
   const [seasonSetupMsg, setSeasonSetupMsg] = useState(null);
   const [resyncMsg, setResyncMsg] = useState(null);
   const [seedMsg, setSeedMsg] = useState(null);
+  const [tiebreakers, setTiebreakers] = useState({}); // userId -> total points guess, for the selected week
 
   const setSeed = async (userId, seed) => {
     const res = await authedFetch("/api/commissioner/set-seed", {
@@ -199,22 +201,15 @@ export default function CommissionerPage() {
     load();
   };
 
-  // Adds the two playoff weeks right after the last regular-season week:
-  // Round 1 = NFL Wild Card weekend, Round 2 = NFL Divisional weekend.
+  // Creates (or re-dates) all four playoff weeks from the NFL's real
+  // playoff calendar on ESPN: Wild Card, Divisional, Conference
+  // Championships, Super Bowl.
   const createPlayoffWeeks = async () => {
     setPlayoffMsg(null);
-    const regular = weeks.filter((w) => w.type === "regular" && w.end_date).sort((a, b) => b.week_number - a.week_number);
-    if (!regular.length) { setPlayoffMsg("Set up the regular season first."); return; }
-    const last = regular[0];
-    const addDays = (d, n) => new Date(new Date(d + "T00:00:00Z").getTime() + n * 86400000).toISOString().slice(0, 10);
-    const rows = [
-      { week_number: last.week_number + 1, label: "Playoffs R1", type: "playoff_r1", start_date: addDays(last.end_date, 1), end_date: addDays(last.end_date, 7) },
-      { week_number: last.week_number + 2, label: "Playoffs R2", type: "playoff_r2", start_date: addDays(last.end_date, 8), end_date: addDays(last.end_date, 14) },
-    ].filter((r) => !weeks.some((w) => w.type === r.type));
-    if (!rows.length) { setPlayoffMsg("Both playoff weeks already exist."); return; }
-    const { error } = await supabase.from("weeks").insert(rows.map((r) => ({ ...r, league_id: leagueId })));
-    if (error) { setPlayoffMsg(error.message); return; }
-    setPlayoffMsg(`Created ${rows.map((r) => `${r.label} (${r.start_date} to ${r.end_date})`).join(" and ")}. Hit "Resync every week now" once the NFL playoff matchups are set to pull in the games.`);
+    const res = await authedFetch("/api/commissioner/create-playoff-weeks", { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setPlayoffMsg(body.error || "Something went wrong"); load(); return; }
+    setPlayoffMsg(`Playoff weeks ready: ${body.weeks.join("; ")}. Games show up on their own once the NFL sets each round's matchups (or hit "Resync every week now").`);
     load();
   };
 
@@ -241,6 +236,16 @@ export default function CommissionerPage() {
     setPicks(weekPicks || []);
   };
   useEffect(() => { loadWeekData(selectedWeek); }, [selectedWeek]);
+
+  const loadTiebreakers = async (weekId) => {
+    setTiebreakers({});
+    const week = weeks.find((w) => w.id === weekId);
+    if (!hasTotalTiebreaker(week)) return;
+    const res = await authedFetch(`/api/commissioner/tiebreakers?weekId=${weekId}`);
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) setTiebreakers(Object.fromEntries((body.tiebreakers || []).map((t) => [t.user_id, t.total_points])));
+  };
+  useEffect(() => { loadTiebreakers(selectedWeek); }, [selectedWeek, weeks]);
 
   const createWeek = async () => {
     if (!newWeekLabel || !newWeekNumber) return;
@@ -282,8 +287,24 @@ export default function CommissionerPage() {
   const pickFor = (userId, gameId) => picks.find((p) => p.user_id === userId && p.game_id === gameId);
   const pickCount = (userId) => picks.filter((p) => p.user_id === userId).length;
   const selectedWeekRow = weeks.find((w) => w.id === selectedWeek);
-  const isPlayoff = selectedWeekRow?.type === "playoff_r1" || selectedWeekRow?.type === "playoff_r2";
-  const pickLimit = isPlayoff ? games.length : 5;
+  const pickLimit = pickLimitFor(selectedWeekRow, games.length, 5);
+  const tbGame = tiebreakerGame(selectedWeekRow, games);
+
+  const setTiebreakerGame = async (gameId) => {
+    const { error } = await supabase.from("weeks").update({ tiebreaker_game_id: gameId || null }).eq("id", selectedWeek);
+    if (error) { alert(error.message); return; }
+    load();
+  };
+  const saveTiebreaker = async (userId, total) => {
+    const res = await authedFetch("/api/commissioner/tiebreakers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weekId: selectedWeek, userId, total: total === "" ? null : Number(total) }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) alert(body.error || "Something went wrong");
+    loadTiebreakers(selectedWeek);
+  };
 
   const setPick = async (game, userId, team, line) => {
     const existing = pickFor(userId, game.id);
@@ -393,13 +414,18 @@ export default function CommissionerPage() {
         <details style={{ marginBottom: 18 }}>
           <summary className="cc-namelink" style={{ cursor: "pointer" }}>Playoff seeds</summary>
           <p className="cc-hiddennote" style={{ marginTop: 8 }}>
-            Set once the regular season ends. Round 1: only seeds 3 &amp; 4 pick, every game that week. Round 2:
-            seeds 1 &amp; 2 plus the round 1 winner pick every game. Each seed number can only belong to one person --
-            assigning it to someone else automatically clears it from whoever had it.
+            Set once the regular season ends. Wild Card: only seeds 3 &amp; 4 pick, 5 of the 6 games, with a
+            total-points tiebreaker. Divisional: seeds 1 &amp; 2 plus the Wild Card winner pick all 4 games; anyone tied for
+            first goes on to the Conference Championships, then the Super Bowl if still tied. Each seed number can only
+            belong to one person -- assigning it to someone else automatically clears it from whoever had it.
+            <br /><br />
+            Seeds fill in automatically from the standings once every regular-season game through Week 18 is final
+            (it only happens once, and never overwrites seeds you've set). If there's a tie anywhere in the top 5, they're
+            left for you to set here.
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
             <button className="cc-savebtn" onClick={seedFromStandings}>Seed top 4 from standings</button>
-            <button className="cc-savebtn" onClick={createPlayoffWeeks}>Create the 2 playoff weeks</button>
+            <button className="cc-savebtn" onClick={createPlayoffWeeks}>Create the playoff weeks</button>
           </div>
           {playoffMsg && <div className="cc-savedbanner" style={{ marginTop: 10 }}>{playoffMsg}</div>}
           <div style={{ marginTop: 10 }}>
@@ -460,6 +486,8 @@ export default function CommissionerPage() {
               <option value="regular">Regular season</option>
               <option value="playoff_r1">Playoffs round 1 (Wild Card)</option>
               <option value="playoff_r2">Playoffs round 2 (Divisional)</option>
+              <option value="playoff_r3">Playoffs round 3 (Conference Championships, tiebreaker)</option>
+              <option value="playoff_r4">Playoffs round 4 (Super Bowl, tiebreaker)</option>
             </select>
             <input type="date" value={newWeekStart} onChange={(e) => setNewWeekStart(e.target.value)} style={{ padding: 8 }} title="Start date (for sorting games into this week)" />
             <input type="date" value={newWeekEnd} onChange={(e) => setNewWeekEnd(e.target.value)} style={{ padding: 8 }} title="End date" />
@@ -535,6 +563,26 @@ export default function CommissionerPage() {
                     <td className="name-cell">Picks used</td>
                     {members.map((m) => <td key={m.user_id} className="cc-num">{pickCount(m.user_id)}/{pickLimit}</td>)}
                   </tr>
+                  {tbGame && (
+                    <tr>
+                      <td className="name-cell">
+                        Tiebreaker total
+                        <br />
+                        <select value={selectedWeekRow?.tiebreaker_game_id || ""} onChange={(e) => setTiebreakerGame(e.target.value)} style={{ fontSize: 11, marginTop: 4, maxWidth: 150 }}>
+                          <option value="">Last game ({tiebreakerGame({ ...selectedWeekRow, tiebreaker_game_id: null }, games)?.away_team} @ {tiebreakerGame({ ...selectedWeekRow, tiebreaker_game_id: null }, games)?.home_team})</option>
+                          {games.map((g) => <option key={g.id} value={g.id}>{g.away_team} @ {g.home_team}</option>)}
+                        </select>
+                      </td>
+                      {members.map((m) => (
+                        <td key={m.user_id}>
+                          <div className="cc-bfcell">
+                            <input type="number" min="0" max="200" defaultValue={tiebreakers[m.user_id] ?? ""} key={`${selectedWeek}-${m.user_id}-${tiebreakers[m.user_id] ?? ""}`}
+                              onBlur={(e) => { if (e.target.value !== String(tiebreakers[m.user_id] ?? "")) saveTiebreaker(m.user_id, e.target.value); }} />
+                          </div>
+                        </td>
+                      ))}
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

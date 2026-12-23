@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
 import { fetchAllRows } from "@/lib/fetchAllRows";
-import { loadPlayoffState } from "@/lib/playoffs";
+import { loadPlayoffState, PLAYOFF_TYPES, ROUNDS, hasStarted } from "@/lib/playoffs";
+import { gradePick, pointsFor } from "@/lib/grading";
 
 export async function GET() {
   const supabase = supabaseServer();
@@ -60,24 +61,54 @@ export async function GET() {
     pts: totals[m.user_id] || 0, gamesDecided: gamesDecided[m.user_id] || 0,
   }));
 
-  // Live bracket results for the two playoff rounds.
+  // Playoff scoreboard, one block per round. Same visibility rule as the
+  // rest of the site: someone else's pick (or tiebreaker guess) shows only
+  // once that game has kicked off.
   const state = await loadPlayoffState(admin, membership.league_id);
   const nameOf = Object.fromEntries((leagueMembers || []).map((m) => [m.user_id, m.profiles?.display_name]));
-  const round = (week, r, winner) => week && {
-    label: week.label,
-    games: r.games,
-    complete: r.complete,
-    winner: winner ? nameOf[winner] : null,
-    scores: r.ids.map((id) => ({ seed: state.seedOf[id], name: nameOf[id], pts: r.points[id] || 0 })),
-  };
-  const bracket = {
-    r1: round(state.r1Week, state.r1, state.r1.winner),
-    r2: round(state.r2Week, state.r2, state.champion),
-    champion: state.champion ? nameOf[state.champion] : null,
-  };
+  const now = new Date();
+  const rounds = [];
+  for (const type of PLAYOFF_TYPES) {
+    const r = state.rounds[type];
+    if (!r.week) { rounds.push({ type, name: ROUNDS[type].name, exists: false }); continue; }
+    const { data: games } = await admin.from("games")
+      .select("id, home_team, away_team, kickoff_at, status, home_score, away_score")
+      .eq("week_id", r.week.id).order("kickoff_at");
+    const gameIds = (games || []).map((g) => g.id);
+    const { data: picks } = gameIds.length && r.ids.length
+      ? await admin.from("picks").select("game_id, user_id, team, line").in("game_id", gameIds).in("user_id", r.ids)
+      : { data: [] };
+    const tbStarted = hasStarted(r.tbGame, now);
+    const players = r.ids.map((id) => {
+      const own = id === user.id;
+      const mine = (picks || []).filter((p) => p.user_id === id);
+      return {
+        user_id: id,
+        name: nameOf[id],
+        seed: state.seedOf[id],
+        pts: r.points[id] || 0,
+        picksMade: mine.length,
+        picks: Object.fromEntries(mine
+          .map((p) => [p, (games || []).find((g) => g.id === p.game_id)])
+          .filter(([, g]) => own || hasStarted(g, now))
+          .map(([p, g]) => [p.game_id, { team: p.team, line: Number(p.line), grade: gradePick(g, p), points: pointsFor(gradePick(g, p)) }])),
+        guess: own || tbStarted ? r.guesses[id] ?? null : undefined,
+      };
+    });
+    rounds.push({
+      type, name: ROUNDS[type].name, exists: true, label: r.week.label,
+      hasTotalTiebreaker: !!ROUNDS[type].hasTotalTiebreaker,
+      games: (games || []).map((g) => ({ ...g, started: hasStarted(g, now) })),
+      players, complete: r.complete, decided: r.decided,
+      tbGameId: r.tbGame?.id || null, actualTotal: r.actualTotal,
+      winner: type === "playoff_r1" && r.winner ? nameOf[r.winner] : null,
+      advancing: (r.advancing || []).map((id) => nameOf[id]),
+    });
+  }
+  const bracket = { rounds, champion: state.champion ? nameOf[state.champion] : null };
 
   return NextResponse.json({
     isCommissioner: membership.role === "commissioner", seeds, standings,
-    weeksPlayed, weeksRemaining, picksPerWeek, possiblePoints, bracket,
+    weeksPlayed, weeksRemaining, picksPerWeek, possiblePoints, bracket, myId: user.id,
   });
 }

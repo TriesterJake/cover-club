@@ -7,10 +7,15 @@ itself).
 ## 1. Create the database (Supabase)
 
 1. Go to supabase.com, create a free account and a new project.
-2. Open **SQL Editor** and run `supabase/migrations/0001_init.sql`, then
-   run `supabase/migrations/0002_league_management.sql` right after it.
-   Together they create every table, the visibility rules, the grading
-   view, and self-serve league creation/membership/deletion.
+2. Open **SQL Editor** and run `supabase/schema.sql`. It creates every
+   table, the visibility rules, the grading view and permissions, exactly
+   as the live database has them. (Don't rebuild from
+   `supabase/migrations/` -- those files are the change history and are
+   missing some columns that were added by hand.)
+
+   Keeping it up to date: after any database change, run
+   `supabase/export-schema.sql` in the SQL Editor and replace
+   `supabase/schema.sql` with the result.
 3. Go to **Authentication -> Providers** and make sure **Email** is
    enabled. You don't need to touch **URL Configuration** yet -- you'll
    come back and set your real site URL once it's deployed (step 3).
@@ -37,32 +42,36 @@ itself).
 
 ## 4. Create your league and add people
 
-1. Run `supabase/migrations/0011_username_login.sql` in the SQL Editor
-   (adds login names).
-2. Visit the site, choose **Starting a brand-new league?**, and create the
+1. Visit the site, choose **Starting a brand-new league?**, and create the
    first account. Then fill in the league name and season -- you become
    commissioner automatically.
-3. In **Commissioner Tools -> League members**, add each person with a
+2. In **Commissioner Tools -> League members**, add each person with a
    display name, a login name (e.g. `diane`) and a starting password, and
    send them those. No email is needed. **Set login** on anyone's row
    changes their login name or resets a forgotten password.
-4. Already backfilled someone's history under a placeholder account? Don't
+3. Already backfilled someone's history under a placeholder account? Don't
    delete it -- just use **Set login** on that row and hand them the login.
    All their past picks stay attached.
 
 ## 5. Keep odds and scores updating automatically
 
-`vercel.json` schedules two routes to run on their own:
-- `/api/cron/refresh-odds` -- pulls current DraftKings spreads every 30 min
-- `/api/cron/refresh-scores` -- pulls live scores every 5 min
+Two routes keep the site up to date. They're run on a schedule by
+**cron-job.org** (free), not by Vercel -- `vercel.json` has no cron jobs.
 
-**Heads up:** Vercel's free Hobby plan has historically limited cron jobs
-to once a day (Pro removes that limit). Check your plan's current cron
-limits when you deploy -- Vercel changes this occasionally. If Hobby won't
-run these often enough for live game-day updates, a free workaround is an
-external pinger like cron-job.org hitting those same URLs on whatever
-schedule you want (they just need the `Authorization: Bearer <CRON_SECRET>`
-header).
+- `https://<your-site>/api/cron/refresh-odds` -- pulls current DraftKings
+  spreads (via SharpAPI) and adds newly listed games to the right week.
+- `https://<your-site>/api/cron/refresh-scores` -- syncs the current week's
+  schedule and live scores from ESPN, and once Week 18 is final, fills in
+  the playoff seeds (one time).
+
+Each cron-job.org job needs a request header
+`Authorization: Bearer <CRON_SECRET>` (the same `CRON_SECRET` set in
+Vercel). Without it the routes answer 401.
+
+**If a job stops:** cron-job.org automatically disables a job after too
+many failed runs and emails you. Fix the cause (the response body in the
+job's history shows the error), then re-enable the job in your
+cron-job.org account -- it won't turn itself back on.
 
 ## 6. Weekly commissioner routine
 
@@ -78,14 +87,29 @@ header).
 
 ## 7. Playoffs
 
-- Top 4 in season standings make it. **Round 1** (NFL Wild Card weekend):
-  only seeds 3 & 4 pick, and they pick *every* game that week -- higher
-  total advances. **Round 2** (NFL Divisional weekend): seeds 1 & 2 plus
-  the round 1 winner pick every game -- highest total wins. Ties go to the
-  higher seed. Season standings count regular-season weeks only.
-- After Week 18: **Commissioner Tools -> Playoff seeds -> Seed top 4 from
-  standings**, then **Create the 2 playoff weeks**, then **Resync every
-  week now** once the NFL matchups are set.
+Top 4 in the regular-season standings make it. Picks are against the
+spread, due by each game's kickoff, hidden from others until it starts,
+and final once made. Full rules are on the site's **Playoffs** tab and in
+`lib/playoffs.js`.
+
+- **Wild Card:** seeds 3 & 4 pick 5 of the 6 games, plus a total-points
+  guess on the tiebreaker game (the weekend's last game unless you choose
+  another in Commissioner Tools). Higher score advances; tie goes to the
+  closer guess, then the better seed. Seeds 1 & 2 have a bye.
+- **Divisional:** seeds 1 & 2 and the Wild Card winner pick all 4 games.
+  Highest score wins the league.
+- **Ties for first** go on, only those players, to the Conference
+  Championships (both games), then the Super Bowl, then the closest guess
+  at the Super Bowl's total points, then the better seed.
+
+Setup:
+1. Any time before mid-January: **Commissioner Tools -> Playoff seeds ->
+   Create the playoff weeks**. It uses the NFL's real playoff dates from
+   ESPN; clicking it again just updates the dates.
+2. Seeds fill in automatically from the standings once every
+   regular-season game through Week 18 is final (if there's a tie in the
+   top 5, set them by hand). You can change seeds any time.
+3. Games appear on their own once the NFL sets each round's matchups.
 
 ## What's simplified for v1 (safe to improve later)
 
@@ -95,9 +119,9 @@ header).
 - **No self-service password reset** -- people sign in with a login name,
   not an email, so a forgotten password goes through the commissioner
   (**Set login**).
-- **Playoff odds** are a lightweight Monte Carlo based on each person's
-  scoring rate so far -- reasonable, not fancy. Easy to swap for a sharper
-  model later.
+- **Playoff odds** are a Monte Carlo simulation of the remaining picks,
+  with skill estimates based on published research on picking against the
+  spread (see the comments in `app/playoffs/page.js`).
 - **Week/game creation** in Commissioner Tools is manual for the live week
   too, unless you rely on the odds cron to auto-create games from the
   current NFL slate.

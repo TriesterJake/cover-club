@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
-import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, notEligibleReason } from "@/lib/playoffs";
+import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, notEligibleReason, pickLimitFor } from "@/lib/playoffs";
 
 export async function POST(request) {
   const { gameId, team, line: clientLine } = await request.json();
@@ -48,17 +48,15 @@ export async function POST(request) {
 
   const { data: week } = await admin.from("weeks").select("*").eq("id", game.week_id).single();
 
-  // Playoff weeks: only that round's players pick, and they pick every
-  // game, so there's no weekly limit to check.
+  // Playoff weeks: only that round's players pick (lib/playoffs.js).
   if (isPlayoffWeek(week)) {
     const state = await loadPlayoffState(admin, week.league_id);
     if (!eligibleUserIds(state, week).includes(user.id)) {
       return NextResponse.json({ error: notEligibleReason(state, week) }, { status: 403 });
     }
-  } else {
-    const limitErr = await weeklyLimitError(admin, week, game.week_id, user.id);
-    if (limitErr) return limitErr;
   }
+  const limitErr = await weeklyLimitError(admin, week, game.week_id, user.id);
+  if (limitErr) return limitErr;
 
   const { error: insertErr } = await admin.from("picks").insert({
     game_id: gameId, user_id: user.id, team, line, source: "member_submitted",
@@ -77,8 +75,9 @@ async function weeklyLimitError(admin, week, weekId, userId) {
     .from("picks").select("id", { count: "exact", head: true })
     .eq("user_id", userId).in("game_id", weekGameIds);
 
-  if ((picksThisWeek || 0) >= (league?.picks_per_week ?? 5)) {
-    return NextResponse.json({ error: `You've already used all ${league?.picks_per_week ?? 5} picks this week.` }, { status: 400 });
+  const limit = pickLimitFor(week, weekGameIds.length, league?.picks_per_week ?? 5);
+  if ((picksThisWeek || 0) >= limit) {
+    return NextResponse.json({ error: `You've already used all ${limit} picks this week.` }, { status: 400 });
   }
   return null;
 }

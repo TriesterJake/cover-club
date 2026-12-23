@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { fetchJsonWithRetry } from "@/lib/fetchJson";
 import Nav from "@/components/Nav";
+import { fmtLine } from "@/lib/grading";
+import { teamLogo } from "@/lib/teamNames";
 
 // Monte Carlo simulation: plays out everyone's remaining picks many times
 // and counts how often each person finishes in the top 4.
@@ -109,6 +111,62 @@ function estimatePlayoffOdds(standings, weeksRemaining, possiblePoints, picksPer
   return { pct: result, status };
 }
 
+// One playoff round's scoreboard: each player's pick on every game (shown
+// to others only after that game kicks off), their total, and their
+// total-points tiebreaker guess where the round has one.
+function RoundBoard({ round, myId }) {
+  const sorted = [...round.players].sort((a, b) => b.pts - a.pts || a.seed - b.seed);
+  const short = (g) => `${g.away_team} @ ${g.home_team}`;
+  return (
+    <div className="cc-gridwrap">
+      <table className="cc-grid">
+        <thead>
+          <tr>
+            <th>Name</th>
+            {round.games.map((g) => (
+              <th key={g.id}>{short(g)}{g.id === round.tbGameId ? " ★" : ""}<br /><span className="cc-hiddennote" style={{ fontStyle: "normal" }}>{g.status === "final" ? `${g.away_score}-${g.home_score}` : g.status === "live" ? "live" : new Date(g.kickoff_at).toLocaleDateString(undefined, { weekday: "short" })}</span></th>
+            ))}
+            {round.hasTotalTiebreaker && <th>Tiebreak</th>}
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((pl) => (
+            <tr key={pl.user_id} className={pl.user_id === myId ? "you" : ""}>
+              <td className="name-cell">{pl.user_id === myId ? "You" : pl.name} <span className="cc-hiddennote" style={{ fontStyle: "normal" }}>#{pl.seed}</span></td>
+              {round.games.map((g) => {
+                const pk = pl.picks[g.id];
+                if (!pk) {
+                  // Before kickoff we can't tell others whether a pick exists.
+                  return <td key={g.id}><span className={"cc-cell " + (!g.started && pl.user_id !== myId ? "hidden" : "open")}>{!g.started && pl.user_id !== myId ? "🔒" : "—"}</span></td>;
+                }
+                const cls = g.status === "final" ? pk.grade : g.status === "live" ? "live" : "own-upcoming";
+                return <td key={g.id}><span className={"cc-cell " + cls}><span className="cc-num"><img src={teamLogo(pk.team)} alt="" className="cc-logo-sm" />{pk.team} {fmtLine(pk.line)}</span></span></td>;
+              })}
+              {round.hasTotalTiebreaker && (
+                <td className="cc-num">{pl.guess === undefined ? "🔒" : pl.guess === null ? "—" : pl.guess}{pl.guess != null && round.actualTotal != null ? ` (±${Math.abs(pl.guess - round.actualTotal)})` : ""}</td>
+              )}
+              <td className="cc-num" style={{ textAlign: "right" }}>{pl.pts.toFixed(1)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function roundResultText(r) {
+  if (r.games.length === 0) return "Games haven't been added yet -- they show up once the NFL matchups are set.";
+  if (!r.complete) {
+    const left = r.games.filter((g) => g.status !== "final").length;
+    return `In progress · ${left} of ${r.games.length} game${r.games.length === 1 ? "" : "s"} still to finish`;
+  }
+  if (r.type === "playoff_r1") return r.winner ? `Final · ${r.winner} advances` : "Final";
+  if (r.type === "playoff_r4") return "Final";
+  if (r.advancing.length > 1) return `Final · ${r.advancing.join(" and ")} tied for first, so the tiebreaker continues next round`;
+  return r.advancing.length === 1 ? `Final · ${r.advancing[0]} wins the league` : "Final";
+}
+
 export default function PlayoffsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -120,6 +178,7 @@ export default function PlayoffsPage() {
   const [picksPerWeek, setPicksPerWeek] = useState(5);
   const [seeds, setSeeds] = useState([]);
   const [bracket, setBracket] = useState(null);
+  const [myId, setMyId] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -129,6 +188,7 @@ export default function PlayoffsPage() {
       setIsCommissioner(data.isCommissioner);
       setSeeds(data.seeds || []);
       setBracket(data.bracket || null);
+      setMyId(data.myId || null);
       setWeeksPlayed(data.weeksPlayed || 0);
       setWeeksRemaining(data.weeksRemaining || 0);
       setPossiblePoints(data.possiblePoints || 0);
@@ -160,16 +220,22 @@ export default function PlayoffsPage() {
       <Nav isCommissioner={isCommissioner} />
       <div className="cc-body">
         <div className="cc-weeklabel" style={{ display: "block", marginBottom: 10 }}>Format</div>
-        <p className="cc-sub">
-          The top 4 in the season standings make the playoffs. <strong>Round 1</strong> (NFL Wild Card weekend): only
-          seeds 3 &amp; 4 pick, and they pick <strong>every game</strong> that week &mdash; higher total advances.{" "}
-          <strong>Round 2</strong> (NFL Divisional weekend): seeds 1 &amp; 2 (who had a bye) and the round 1 winner pick
-          every game &mdash; highest total wins the league. Ties go to the higher seed.
-        </p>
+        <div className="cc-sub" style={{ lineHeight: 1.5 }}>
+          The top 4 in the season standings make the playoffs. Picks are against the spread, due by each game&rsquo;s
+          kickoff, and hidden from everyone else until that game starts.
+          <ul style={{ paddingLeft: 18, margin: "8px 0" }}>
+            <li><strong>Wild Card weekend:</strong> only seeds 3 &amp; 4 pick, <strong>5 of the 6 games</strong>. Higher
+              score moves on. Tie: closest guess at the total points in the tiebreaker game (★, normally the last game of the weekend).</li>
+            <li><strong>Divisional weekend:</strong> seeds 1 &amp; 2 (who had a bye) and the Wild Card winner pick
+              <strong> all 4 games</strong>. Highest score wins the league.</li>
+            <li><strong>If the Divisional round ends tied for first:</strong> only the tied players go on and pick both
+              Conference Championship games. Still tied: pick the Super Bowl. Still tied: closest guess at the Super Bowl&rsquo;s total points.</li>
+          </ul>
+        </div>
 
         {seeds.length > 0 && (
           <>
-            <div className="cc-weeklabel" style={{ display: "block", margin: "20px 0 10px" }}>Bracket</div>
+            <div className="cc-weeklabel" style={{ display: "block", margin: "20px 0 10px" }}>Seeds</div>
             <div className="cc-leaguepicks" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: "12px 16px" }}>
               <div className="cc-leaguepickrow"><span>Seed 1 (bye)</span><span>{bracketSeed(1)}</span></div>
               <div className="cc-leaguepickrow"><span>Seed 2 (bye)</span><span>{bracketSeed(2)}</span></div>
@@ -182,32 +248,34 @@ export default function PlayoffsPage() {
         {bracket?.champion && (
           <div className="cc-savedbanner" style={{ marginTop: 20 }}>🏆 {bracket.champion} wins the league!</div>
         )}
-        {[bracket?.r1 && { key: "r1", title: "Round 1", ...bracket.r1 }, bracket?.r2 && { key: "r2", title: "Round 2", ...bracket.r2 }]
-          .filter(Boolean)
-          .map((r) => (
-            <div key={r.key}>
-              <div className="cc-weeklabel" style={{ display: "block", margin: "20px 0 10px" }}>
-                {r.title} &middot; {r.label}
-              </div>
-              {r.scores.length === 0 ? (
-                <p className="cc-hiddennote" style={{ marginTop: 0 }}>
-                  {r.key === "r1" ? "Waiting on seeds 3 and 4 to be set." : "Waiting on round 1 to finish."}
-                </p>
-              ) : (
-                <div className="cc-leaguepicks" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: "12px 16px" }}>
-                  {[...r.scores].sort((a, b) => b.pts - a.pts || a.seed - b.seed).map((sc) => (
-                    <div className="cc-leaguepickrow" key={sc.seed}>
-                      <span>{sc.name} <span className="cc-hiddennote">(seed {sc.seed})</span>{r.winner === sc.name && " ✓"}</span>
-                      <span className="cc-num">{sc.pts.toFixed(1)}</span>
-                    </div>
-                  ))}
-                  <div className="cc-hiddennote" style={{ marginTop: 6 }}>
-                    {r.games === 0 ? "Games haven't been added yet." : r.complete ? `Final · ${r.winner} ${r.key === "r1" ? "advances" : "wins"}` : `In progress · ${r.games} games`}
-                  </div>
+
+        {(bracket?.rounds || []).some((r) => r.exists) ? (
+          (bracket.rounds || [])
+            // The tiebreaker rounds only show once they're actually in play.
+            .filter((r) => r.exists && (r.type === "playoff_r1" || r.type === "playoff_r2" || r.players.length > 0))
+            .map((r) => (
+              <div key={r.type}>
+                <div className="cc-weeklabel" style={{ display: "block", margin: "24px 0 10px" }}>
+                  {r.name}{r.type === "playoff_r3" || r.type === "playoff_r4" ? " (tiebreaker)" : ""}
                 </div>
-              )}
-            </div>
-          ))}
+                {r.players.length === 0 ? (
+                  <p className="cc-hiddennote" style={{ marginTop: 0 }}>
+                    {r.type === "playoff_r1" ? "Waiting on seeds 3 and 4 to be set." : "Waiting on seeds to be set."}
+                  </p>
+                ) : (
+                  <>
+                    {r.type === "playoff_r2" && r.players.length < 3 && (
+                      <p className="cc-hiddennote" style={{ marginTop: 0 }}>The Wild Card winner joins once that round is final.</p>
+                    )}
+                    {r.games.length > 0 && <RoundBoard round={r} myId={myId} />}
+                    <div className="cc-hiddennote" style={{ marginTop: 6 }}>{roundResultText(r)}</div>
+                  </>
+                )}
+              </div>
+            ))
+        ) : (
+          <p className="cc-hiddennote">The playoff weeks haven&rsquo;t been set up yet{isCommissioner ? " -- use \"Create the playoff weeks\" in Commissioner Tools" : ""}.</p>
+        )}
 
         <div className="cc-weeklabel" style={{ display: "block", margin: "24px 0 4px" }}>Chance of making the playoffs</div>
         {weeksPlayed < 3 ? (

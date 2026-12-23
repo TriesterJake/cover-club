@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseServer, supabaseAdmin } from "@/lib/supabaseServer";
 import { pickCurrentWeek } from "@/lib/currentWeek";
-import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, notEligibleReason } from "@/lib/playoffs";
+import { isPlayoffWeek, loadPlayoffState, eligibleUserIds, playoffStatus, pickLimitFor, hasTotalTiebreaker, tiebreakerGame, hasStarted, roundName } from "@/lib/playoffs";
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -63,22 +63,39 @@ export async function GET(request) {
   let members = (leagueMembers || []).map((m) => ({ user_id: m.user_id, display_name: m.profiles?.display_name }));
 
   // Regular weeks: everyone picks up to the league's weekly limit.
-  // Playoff weeks: only that round's players pick, and they pick every game.
-  let pickLimit;
+  // Playoff weeks: only that round's players pick (see lib/playoffs.js).
+  const { data: league } = await admin.from("leagues").select("picks_per_week").eq("id", membership.league_id).single();
+  const pickLimit = pickLimitFor(week, (games || []).length, league?.picks_per_week ?? 5);
   let playoff = null;
   if (isPlayoffWeek(week)) {
     const state = await loadPlayoffState(admin, membership.league_id);
     const eligible = eligibleUserIds(state, week);
+    const nameOf = Object.fromEntries(members.map((m) => [m.user_id, m.display_name]));
     members = members.filter((m) => eligible.includes(m.user_id));
-    pickLimit = (games || []).length;
+
+    // Total-points tiebreaker: your own guess always shows; everyone
+    // else's only once the tiebreaker game has kicked off.
+    let tiebreaker = null;
+    const tbGame = tiebreakerGame(week, games || []);
+    if (hasTotalTiebreaker(week) && tbGame) {
+      const { data: tbs } = await admin.from("tiebreakers").select("user_id, total_points").eq("week_id", week.id);
+      const started = hasStarted(tbGame, now);
+      tiebreaker = {
+        gameId: tbGame.id,
+        locked: started,
+        mine: (tbs || []).find((t) => t.user_id === user.id)?.total_points ?? null,
+        others: started ? (tbs || []).filter((t) => t.user_id !== user.id && eligible.includes(t.user_id)) : [],
+        actualTotal: tbGame.status === "final" ? Number(tbGame.home_score) + Number(tbGame.away_score) : null,
+      };
+    }
+    const status = playoffStatus(state, week, user.id, nameOf);
     playoff = {
+      round: roundName(week.type),
       canPick: eligible.includes(user.id),
-      reason: eligible.includes(user.id) ? null : notEligibleReason(state, week),
+      status,
       seedOf: state.seedOf,
+      tiebreaker,
     };
-  } else {
-    const { data: league } = await admin.from("leagues").select("picks_per_week").eq("id", membership.league_id).single();
-    pickLimit = league?.picks_per_week ?? 5;
   }
 
   return NextResponse.json({

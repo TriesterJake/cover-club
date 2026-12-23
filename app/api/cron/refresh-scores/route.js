@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabaseServer";
 import { refreshScoresForLeague, syncScheduleForLeague } from "@/lib/espnScores";
 import { pickCurrentWeek } from "@/lib/currentWeek";
+import { autoSeedIfReady } from "@/lib/autoSeed";
 
 // Vercel Hobby caps functions at 60s -- set explicitly rather than
 // relying on the (much lower) default, as extra headroom.
@@ -56,5 +57,10 @@ export async function GET(request) {
   const scores = await stage("score refresh", () => refreshScoresForLeague(admin, league.id));
   if (scores.ok) scoreResults = scores.value; else errors.push(scores.error);
 
-  return Response.json({ ok: errors.length === 0, league_id: league.id, errors, scheduleResults, scoreResults });
+  // Once Week 18 is final, fill playoff seeds from the standings (one time).
+  let seedResult = null;
+  const seeding = await stage("playoff seeding", () => autoSeedIfReady(admin, league.id));
+  if (seeding.ok) seedResult = seeding.value; else errors.push(seeding.error);
+
+  return Response.json({ ok: errors.length === 0, league_id: league.id, errors, scheduleResults, scoreResults, seedResult });
 }

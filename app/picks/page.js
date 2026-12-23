@@ -7,6 +7,38 @@ import { teamName, teamLogo } from "@/lib/teamNames";
 import { formatKickoff } from "@/lib/formatKickoff";
 import Nav from "@/components/Nav";
 
+// Total-points tiebreaker for a playoff week (Wild Card round and Super
+// Bowl round), shown inside the tiebreaker game's card. Your own guess
+// shows right away; everyone else's only once that game kicks off.
+function TiebreakerBox({ tb, canPick, nameFor, onSubmit }) {
+  const [value, setValue] = useState("");
+  const rows = [
+    ...(tb.mine != null ? [{ user_id: "me", total_points: tb.mine, name: "You" }] : []),
+    ...tb.others.map((o) => ({ ...o, name: nameFor(o.user_id) })),
+  ];
+  return (
+    <div className="cc-tiebreak">
+      <div className="cc-leaguepicks-title">Tiebreaker: total points in this game</div>
+      {tb.actualTotal != null && <div className="cc-hiddennote" style={{ marginTop: 0 }}>Final total: <span className="cc-num">{tb.actualTotal}</span></div>}
+      {canPick && tb.mine == null && !tb.locked && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6 }}>
+          <input type="number" inputMode="numeric" min="0" max="200" placeholder="e.g. 47" value={value}
+            onChange={(e) => setValue(e.target.value)} className="cc-tiebreak-input" />
+          <button className="cc-savebtn" onClick={() => onSubmit(value)}>Lock in</button>
+        </div>
+      )}
+      {canPick && tb.mine == null && tb.locked && <div className="cc-hiddennote" style={{ marginTop: 0 }}>You didn't enter a tiebreaker.</div>}
+      {rows.map((r) => (
+        <div className="cc-leaguepickrow" key={r.user_id}>
+          <span>{r.name}</span>
+          <span className="cc-num">{r.total_points}{tb.actualTotal != null ? ` (off by ${Math.abs(r.total_points - tb.actualTotal)})` : ""}</span>
+        </div>
+      ))}
+      {!tb.locked && <div className="cc-hiddennote" style={{ marginTop: 4 }}>Due by kickoff. Hidden from others until then, and final once locked in.</div>}
+    </div>
+  );
+}
+
 export default function PicksPage() {
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState(null);
@@ -67,6 +99,20 @@ export default function PicksPage() {
     load();
   };
 
+  const submitTiebreaker = async (value) => {
+    const total = Number(value);
+    if (value === "" || !Number.isInteger(total) || total < 0 || total > 200) { alert("Enter a whole number of total points, like 47."); return; }
+    if (!window.confirm(`Lock in ${total} total points as your tiebreaker? This can't be changed once submitted.`)) return;
+    const res = await authedFetch("/api/picks/tiebreaker", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weekId: week.id, total }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { alert(body.error || "Something went wrong"); return; }
+    load();
+  };
+
   if (loading) return <><Nav isCommissioner={isCommissioner} /><div className="cc-body">Loading&hellip;</div></>;
   if (loadError) return (
     <>
@@ -98,13 +144,24 @@ export default function PicksPage() {
         <div className="cc-weekrow">
           <span className="cc-weeklabel">
             {week.label}
-            {playoff && !playoff.canPick ? "" : playoff ? ` · ${picksUsed}/${pickLimit} games picked` : ` · ${picksUsed}/${pickLimit} picks used`}
+            {playoff && !playoff.canPick ? "" : ` · ${picksUsed}/${pickLimit} picks used`}
           </span>
         </div>
         {playoff && (
-          <p className="cc-hiddennote" style={{ marginTop: 0 }}>
-            {playoff.canPick ? "Playoffs: pick every game this week. Highest total moves on." : playoff.reason}
-          </p>
+          <div className={"cc-playoffpanel " + playoff.status.kind}>
+            <div className="cc-playoffpanel-title">{playoff.status.title}</div>
+            <div>{playoff.status.message}</div>
+            {!playoff.canPick && (
+              <div style={{ marginTop: 10 }}>
+                <a href="/playoffs" className="cc-namelink">Playoff scoreboard &amp; bracket</a>
+                {" · "}
+                <a href="/scoreboard" className="cc-namelink">Scoreboard</a>
+              </div>
+            )}
+          </div>
+        )}
+        {playoff && !playoff.canPick && games.length > 0 && (
+          <div className="cc-weeklabel" style={{ display: "block", margin: "18px 0 8px" }}>This week&rsquo;s games</div>
         )}
 
         {games.map((game) => {
@@ -146,6 +203,9 @@ export default function PicksPage() {
                   </div>
                 )}
                 {!pick && <div className="cc-hiddennote">You didn't submit a pick for this game.</div>}
+                {playoff?.tiebreaker?.gameId === game.id && (
+                  <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} />
+                )}
                 {others.length > 0 && (
                   <div className="cc-leaguepicks">
                     <div className="cc-leaguepicks-title">Everyone else's picks</div>
@@ -176,7 +236,7 @@ export default function PicksPage() {
               ) : playoff && !playoff.canPick ? (
                 <div className="cc-hiddennote">Picks are hidden until kickoff.</div>
               ) : picksUsed >= pickLimit ? (
-                <div className="cc-hiddennote">You've already used all {pickLimit} picks this week.</div>
+                <div className="cc-hiddennote">You've already used all {pickLimit} picks this week{playoff ? " -- this game sits out" : ""}.</div>
               ) : (
                 <div className="cc-matchup">
                   <button className="cc-sidebtn" onClick={() => submitPick(game, game.home_team)}>
@@ -188,6 +248,9 @@ export default function PicksPage() {
                     <div className="cc-line cc-num">{game.ref_spread_home != null ? fmtLine(-game.ref_spread_home) : "—"}</div>
                   </button>
                 </div>
+              )}
+              {playoff?.tiebreaker?.gameId === game.id && (
+                <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} />
               )}
             </div>
           );

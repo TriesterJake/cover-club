@@ -117,3 +117,11 @@ table.cc-grid tr.you td.name-cell { color: var(--accent); }
 .cc-lineinput-field { -moz-appearance: textfield; appearance: textfield; }
 .cc-logo { height: 22px; width: 22px; object-fit: contain; vertical-align: middle; margin-right: 7px; }
 .cc-logo-sm { height: 16px; width: 16px; object-fit: contain; vertical-align: middle; margin-right: 5px; }
+
+/* Playoff status panel on the This Week tab (in / bye / out / waiting / over). */
+.cc-playoffpanel { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 14px 16px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
+.cc-playoffpanel.out { border-left-color: var(--loss); }
+.cc-playoffpanel.bye, .cc-playoffpanel.over { border-left-color: var(--win); }
+.cc-playoffpanel-title { font-family: 'Oswald', sans-serif; font-size: 20px; margin-bottom: 4px; }
+.cc-tiebreak { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.cc-tiebreak-input { width: 90px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; font-size: 14px; }
