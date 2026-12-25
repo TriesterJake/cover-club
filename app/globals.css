@@ -125,3 +125,9 @@ table.cc-grid tr.you td.name-cell { color: var(--accent); }
 .cc-playoffpanel-title { font-family: 'Oswald', sans-serif; font-size: 20px; margin-bottom: 4px; }
 .cc-tiebreak { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .cc-tiebreak-input { width: 90px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; font-size: 14px; }
+
+/* Pick being saved: pulse so it's clear something is happening. */
+.cc-saving { animation: cc-saving-pulse 1.2s ease-in-out infinite; }
+@keyframes cc-saving-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .cc-saving { animation: none; opacity: 0.75; } }
+.cc-sidebtn:disabled, .cc-savebtn:disabled { opacity: 0.5; cursor: wait; }

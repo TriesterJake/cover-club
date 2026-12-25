@@ -10,7 +10,7 @@ import Nav from "@/components/Nav";
 // Total-points tiebreaker for a playoff week (Wild Card round and Super
 // Bowl round), shown inside the tiebreaker game's card. Your own guess
 // shows right away; everyone else's only once that game kicks off.
-function TiebreakerBox({ tb, canPick, nameFor, onSubmit }) {
+function TiebreakerBox({ tb, canPick, nameFor, onSubmit, saving }) {
   const [value, setValue] = useState("");
   const rows = [
     ...(tb.mine != null ? [{ user_id: "me", total_points: tb.mine, name: "You" }] : []),
@@ -24,7 +24,7 @@ function TiebreakerBox({ tb, canPick, nameFor, onSubmit }) {
         <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6 }}>
           <input type="number" inputMode="numeric" min="0" max="200" placeholder="e.g. 47" value={value}
             onChange={(e) => setValue(e.target.value)} className="cc-tiebreak-input" />
-          <button className="cc-savebtn" onClick={() => onSubmit(value)}>Lock in</button>
+          <button className="cc-savebtn" disabled={saving} onClick={() => onSubmit(value)}>{saving ? "Saving…" : "Lock in"}</button>
         </div>
       )}
       {canPick && tb.mine == null && tb.locked && <div className="cc-hiddennote" style={{ marginTop: 0 }}>You didn't enter a tiebreaker.</div>}
@@ -51,6 +51,9 @@ export default function PicksPage() {
   const [hasLeague, setHasLeague] = useState(true);
   const [pickLimit, setPickLimit] = useState(5);
   const [playoff, setPlayoff] = useState(null);
+  // What's being saved right now: { gameId, team, line } for a pick, or
+  // { tiebreaker: true }. Shown on screen until the refreshed data comes back.
+  const [saving, setSaving] = useState(null);
 
   // quiet = refresh the data in place (after locking a pick) without swapping the
   // page for the "Loading…" screen, so the scroll position stays where it was.
@@ -86,34 +89,50 @@ export default function PicksPage() {
 
   const submitPick = async (game, team) => {
     const line = team === game.home_team ? game.ref_spread_home : -game.ref_spread_home;
+    if (saving) return;
     if (!window.confirm(`Lock in ${team} ${fmtLine(line)}? This can't be changed once submitted.`)) return;
-    const res = await authedFetch("/api/picks/submit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ gameId: game.id, team, line }),
-    });
-    const body = await res.json();
-    if (!res.ok) {
-      alert(body.error || "Something went wrong");
-      // If the line moved while the page was open, reload so the new line is shown.
-      if (body.lineChanged) load({ quiet: true });
-      return;
+    setSaving({ gameId: game.id, team, line });
+    try {
+      const res = await authedFetch("/api/picks/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gameId: game.id, team, line }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(body.error || "Something went wrong");
+        // If the line moved while the page was open, reload so the new line is shown.
+        if (body.lineChanged) await load({ quiet: true });
+        return;
+      }
+      await load({ quiet: true });
+    } catch (e) {
+      alert("Couldn't reach the server. Check your connection and reload to see if the pick went through.");
+    } finally {
+      setSaving(null);
     }
-    load({ quiet: true });
   };
 
   const submitTiebreaker = async (value) => {
     const total = Number(value);
     if (value === "" || !Number.isInteger(total) || total < 0 || total > 200) { alert("Enter a whole number of total points, like 47."); return; }
+    if (saving) return;
     if (!window.confirm(`Lock in ${total} total points as your tiebreaker? This can't be changed once submitted.`)) return;
-    const res = await authedFetch("/api/picks/tiebreaker", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ weekId: week.id, total }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) { alert(body.error || "Something went wrong"); return; }
-    load({ quiet: true });
+    setSaving({ tiebreaker: true });
+    try {
+      const res = await authedFetch("/api/picks/tiebreaker", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ weekId: week.id, total }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { alert(body.error || "Something went wrong"); return; }
+      await load({ quiet: true });
+    } catch (e) {
+      alert("Couldn't reach the server. Check your connection and reload to see if it went through.");
+    } finally {
+      setSaving(null);
+    }
   };
 
   if (loading) return <><Nav isCommissioner={isCommissioner} /><div className="cc-body">Loading&hellip;</div></>;
@@ -207,7 +226,7 @@ export default function PicksPage() {
                 )}
                 {!pick && <div className="cc-hiddennote">You didn't submit a pick for this game.</div>}
                 {playoff?.tiebreaker?.gameId === game.id && (
-                  <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} />
+                  <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} saving={!!saving?.tiebreaker} />
                 )}
                 {others.length > 0 && (
                   <div className="cc-leaguepicks">
@@ -236,24 +255,30 @@ export default function PicksPage() {
                   </div>
                   <div className="cc-hiddennote">Only you can see this until kickoff.</div>
                 </>
+              ) : saving?.gameId === game.id ? (
+                <div className="cc-pickbox cc-saving">
+                  <div className="cc-pickbox-label">Saving your pick…</div>
+                  <div className="cc-pickbox-team"><img src={teamLogo(saving.team)} alt="" className="cc-logo" />{teamName(saving.team)} <span className="cc-num">{fmtLine(saving.line)}</span></div>
+                  <div className="cc-pickbox-sub">Hang tight, this takes a few seconds.</div>
+                </div>
               ) : playoff && !playoff.canPick ? (
                 <div className="cc-hiddennote">Picks are hidden until kickoff.</div>
               ) : picksUsed >= pickLimit ? (
                 <div className="cc-hiddennote">You've already used all {pickLimit} picks this week{playoff ? " -- this game sits out" : ""}.</div>
               ) : (
                 <div className="cc-matchup">
-                  <button className="cc-sidebtn" onClick={() => submitPick(game, game.home_team)}>
+                  <button className="cc-sidebtn" disabled={!!saving} onClick={() => submitPick(game, game.home_team)}>
                     <div className="cc-team"><img src={teamLogo(game.home_team)} alt="" className="cc-logo" />{teamName(game.home_team)}</div>
                     <div className="cc-line cc-num">{game.ref_spread_home != null ? fmtLine(game.ref_spread_home) : "—"}</div>
                   </button>
-                  <button className="cc-sidebtn" onClick={() => submitPick(game, game.away_team)}>
+                  <button className="cc-sidebtn" disabled={!!saving} onClick={() => submitPick(game, game.away_team)}>
                     <div className="cc-team"><img src={teamLogo(game.away_team)} alt="" className="cc-logo" />{teamName(game.away_team)}</div>
                     <div className="cc-line cc-num">{game.ref_spread_home != null ? fmtLine(-game.ref_spread_home) : "—"}</div>
                   </button>
                 </div>
               )}
               {playoff?.tiebreaker?.gameId === game.id && (
-                <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} />
+                <TiebreakerBox tb={playoff.tiebreaker} canPick={playoff.canPick} nameFor={nameFor} onSubmit={submitTiebreaker} saving={!!saving?.tiebreaker} />
               )}
             </div>
           );
