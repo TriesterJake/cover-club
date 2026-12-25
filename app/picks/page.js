@@ -52,12 +52,15 @@ export default function PicksPage() {
   const [pickLimit, setPickLimit] = useState(5);
   const [playoff, setPlayoff] = useState(null);
 
-  const load = async () => {
-    setLoading(true);
+  // quiet = refresh the data in place (after locking a pick) without swapping the
+  // page for the "Loading…" screen, so the scroll position stays where it was.
+  const load = async ({ quiet = false } = {}) => {
+    if (!quiet) setLoading(true);
     let data;
     try {
       data = await fetchJsonWithRetry("/api/week-data");
     } catch (e) {
+      if (quiet) { alert("The page couldn't refresh. Reload it to see the latest picks."); return; }
       setLoadError(true);
       setLoading(false);
       return;
@@ -93,10 +96,10 @@ export default function PicksPage() {
     if (!res.ok) {
       alert(body.error || "Something went wrong");
       // If the line moved while the page was open, reload so the new line is shown.
-      if (body.lineChanged) load();
+      if (body.lineChanged) load({ quiet: true });
       return;
     }
-    load();
+    load({ quiet: true });
   };
 
   const submitTiebreaker = async (value) => {
@@ -110,7 +113,7 @@ export default function PicksPage() {
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) { alert(body.error || "Something went wrong"); return; }
-    load();
+    load({ quiet: true });
   };
 
   if (loading) return <><Nav isCommissioner={isCommissioner} /><div className="cc-body">Loading&hellip;</div></>;
